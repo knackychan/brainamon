@@ -2,7 +2,7 @@ import type { Line } from './backup-state'
 import type { JobSnap } from './events.svelte'
 import { toolsReady } from './onboarding'
 import { mapLine, statusLine, type ObsidianView } from './obsidian'
-import type { BrowserRuntime, InstallView, ToolsView } from './setup'
+import type { BrowserProbe, InstallView, ToolsView } from './setup'
 
 const loading = (text: string): Line => ({ kind: 'loading', tone: 'todo', text })
 const working = (text: string): Line => ({ kind: 'working', tone: 'busy', text })
@@ -23,7 +23,7 @@ export function videoLine(f: { tools: ToolsView | null; install: InstallView | n
   return empty(`Optional: ${missing.join(', ')} ${missing.length === 1 ? 'needs' : 'need'} setup.`)
 }
 
-export function browserLine(f: { runtime: BrowserRuntime | null; checking: boolean; doing: string; error: string }): Line {
+export function browserLine(f: BrowserProbe): Line {
   if (f.checking) return loading('Checking browser tools…')
   if (f.doing || f.runtime?.state === 'installing') {
     const verb: Record<string, string> = { select: 'Checking the selected environment', install: 'Preparing browser tools', repair: 'Repairing browser tools', remove: 'Removing browser tools', python: 'Installing Python 3.14' }

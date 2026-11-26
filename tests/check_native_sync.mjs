@@ -155,14 +155,21 @@ let requests = 0, finish
 const bridge = { status: async ({ id }) => id ? new Promise(resolve => { finish = () => resolve({ supported: true, state: 'idle', finished: true }) }) : { supported: true, state: 'idle' },
   request: async () => ({ id: String(++requests) }), retry: async () => ({ id: 'explicit' }), configure: async () => ({ supported: true, state: 'idle' }) }
 const exports = {}
+const unresponsive = new Promise(() => {})
+const bridgeWait = (p, ms, message) => p === unresponsive ? Promise.reject(Error(message)) : p
 const visibility = { hidden: false }
 let statusTick, clearedStatusTimer
 const code = ts.transpileModule(readFileSync('web/src/mobile/sync/native.svelte.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
 vm.runInNewContext(code, { exports, $state: x => x, setTimeout, clearTimeout, Event, document: visibility,
   window: { dispatchEvent() {}, setInterval(fn) { statusTick = fn; return 7 }, clearInterval(id) { clearedStatusTimer = id } }, require: name => ({
   '@capacitor/core': { Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android' }, registerPlugin: () => bridge },
-  '../wait': { withTimeout: p => p }, '../../lib/i18n/index': { t: key => key }, '../../lib/i18n/format': { fmtTime: () => '18:30' },
+  '../wait': { withTimeout: bridgeWait }, '../../lib/i18n/index': { t: key => key }, '../../lib/i18n/format': { fmtTime: () => '18:30' },
 }[name]) })
+const configure = bridge.configure
+bridge.configure = () => unresponsive
+await assert.rejects(exports.nativeSyncPolicy({ paused: true }), /attention/)
+bridge.configure = configure
+await exports.nativeSyncPolicy({ paused: false })
 const first = exports.nativeRound(), joined = exports.nativeRound(), manual = exports.nativeRound()
 assert.equal(first, joined); assert.equal(first, manual)
 await new Promise(resolve => setImmediate(resolve)); finish(); await first
@@ -206,6 +213,11 @@ bridge.status = async () => ({ supported: true, ...statuses.shift() })
 const observed = []
 await exports.nativeRound(false, false, true, s => observed.push(s.state))
 assert.deepEqual(observed, ['retry', 'retry', 'syncing', 'idle'])
+// Android may keep a queued request for hours. Its observers must release the foreground and preserve the pending work.
+bridge.status = async () => ({ supported: true, state: 'retry', retryable: true, nextAt: Date.now() + 3600000, finished: false })
+const deferredRound = exports.nativeRound(false, false, true)
+const deferredRead = exports.nativeRound(false, false, false, undefined, true)
+await Promise.all([deferredRound, deferredRead].map(p => assert.rejects(p, e => e.code === 'retry')))
 // A successful chunk is not a round receipt. Keep polling the original ID across successors.
 const continuationIds = [], continuationCounts = [], publication = Promise.withResolvers()
 let continuationPoll = 0, roundComplete = false
@@ -321,12 +333,14 @@ assert.equal(await fallback.nativeSyncSupported(), false)
 assert.equal(JSON.stringify(calls), JSON.stringify([{ enabled: false }, 'barrier']))
 // An unfinished page promise is not proof that Android is currently running the vault worker.
 const laneExports = {}, laneState = { supported: true, state: 'retry' }
+const laneVault = { opts: { on: true }, step: 'Starting', prog: { pct: 63 } }
 const laneSource = readFileSync('web/src/mobile/lanes.ts', 'utf8')
 vm.runInNewContext(ts.transpileModule(laneSource.slice(laneSource.indexOf('export type LaneKey')), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, { exports: laneExports, t: key => key, driveStatus: () => ({ ok: true }), driveWork: () => null,
-  mirrorSource: {}, phone: {}, syncPaused: () => false, backup: {}, nativeSync: laneState, nativeSyncText: () => laneState.state, nativePhasePct: () => null,
-  isApp: true, solo: false, source: { syncVault: true }, vault: { opts: { on: true }, step: 'Starting', prog: { pct: 63 } },
+  mirrorSource: {}, phone: { now: 300000 }, syncPaused: () => false, backup: {}, nativeSync: laneState, nativeSyncText: () => laneState.state, nativePhasePct: () => null,
+  isApp: true, solo: false, source: { syncVault: true }, vault: laneVault,
+  pcProgress: () => null, pcLine: () => '', phoneWords: () => '', PC_STALE_MS: 120000,
   vaultLamp: () => 'syncing', fmtAgo: () => '', pics: { state: 'idle' },
 })
 for (const state of ['retry', 'queued', 'wifi', 'offline']) {
@@ -346,4 +360,10 @@ laneState.state = 'retry'
 assert.equal(laneExports.syncLanes().find(l => l.key === 'vault').files.done, 125, 'verified counts survive backoff')
 laneState.vaultFiles = null
 assert.equal(laneExports.syncLanes().find(l => l.key === 'vault').files, undefined, 'a cleared account or folder cannot retain the former counts')
+for (const [state, at, tag] of [['syncing', 300000, 'running'], ['syncing', 100, 'waiting'], ['error', 300000, 'error'], ['brake', 300000, 'held'], ['off', 300000, 'off']]) {
+  laneVault.pc = { state, at }
+  const pc = laneExports.syncLanes().find(l => l.key === 'pc')
+  assert.equal(pc.tag, tag)
+  assert.equal(pc.active, tag === 'running')
+}
 console.log('Native sync algorithm passed: interruption, idempotency, access, pause, conflict, snapshots, UTF-8 and trigger coalescing.')

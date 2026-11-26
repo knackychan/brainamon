@@ -40,6 +40,16 @@ class ScanEventsTest(unittest.TestCase):
         self.assertEqual(result, 0)
         say.assert_called_once_with('Playwright Instagram scraper finished. The watcher imports its CSV.', 'g')
 
+    def test_observed_phases_and_counts_have_only_fixed_metadata(self):
+        job = SimpleNamespace(id=42, ctx={'platform': 'instagram'}, stopping=False, emit=mock.Mock())
+        self.process(job, ['[status] login\n', '[status] login secret\n', '[status] instagram-saved\n',
+                           '[status] collecting\n', '[item 12] secret title\n'])
+        payloads = [call.args[1] for call in job.emit.call_args_list]
+        self.assertEqual([p.get('phase') for p in payloads], ['login', 'saved', 'collecting', None])
+        self.assertTrue(all(p['job'] == 42 and p['site'] == 'instagram' for p in payloads))
+        self.assertEqual(payloads[-1], {'read': 12, 'job': 42, 'site': 'instagram'})
+        self.assertNotIn('secret', repr(payloads))
+
     def test_preexisting_stop_does_not_start_a_process_or_emit(self):
         job = SimpleNamespace(stopping=True, emit=mock.Mock())
         with mock.patch('subprocess.Popen') as popen, self.assertRaisesRegex(job_kinds.Stopped, 'Stopped'):
@@ -92,15 +102,17 @@ class ImportEventsTest(unittest.TestCase):
                           'skipped': 4, 'file': 'synthetic-secret', 'raw': 'synthetic-secret'}
                 events = self.imported(result)
                 payload = {k: result[k] for k in ('added', 'duplicates', 'invalid', 'ids')}
-                imported = mock.call.publish('scrape', {'imported': payload})
-                self.assertIn(imported, events.mock_calls)
                 names = [call[0] for call in events.mock_calls]
-                at = events.mock_calls.index(imported)
+                at = next(i for i, c in enumerate(events.mock_calls) if c[0] == 'publish' and 'imported' in c.args[1])
                 self.assertLess(names.index('run_import'), at)
                 self.assertLess(at, names.index('queue_fetch'))
                 events.queue_fetch.assert_called_once_with(ids)
                 structured = [call.args[1] for call in events.publish.call_args_list if 'imported' in call.args[1]]
-                self.assertEqual(structured, [{'imported': payload}])
+                self.assertEqual(len(structured), 1)
+                self.assertEqual(structured[0]['imported'], payload)
+                self.assertEqual(structured[0]['site'], 'facebook')
+                self.assertEqual(structured[0]['file'], {'name': 'fb_saved_test.csv', 'stage': 'imported'})
+                self.assertNotIn('job', structured[0])
                 self.assertNotIn('synthetic-secret', repr(structured))
                 self.assertEqual(events.notify.call_count, int(added > 0))
 
@@ -110,6 +122,11 @@ class ImportEventsTest(unittest.TestCase):
         events.queue_fetch.assert_not_called()
         events.notify.assert_not_called()
         self.assertTrue(any(call.args[1].get('c') == 'r' for call in events.publish.call_args_list))
+        self.assertEqual(self.stages(events), ['reading', 'import_failed'])
+
+    @staticmethod
+    def stages(events):
+        return [p['file']['stage'] for _, p in (c.args for c in events.publish.call_args_list) if 'file' in p]
 
     def test_backup_or_fetch_failure_keeps_a_successful_import_result(self):
         result = {'added': 1, 'duplicates': 0, 'invalid': 0, 'ids': [11], 'skipped': 0}
@@ -117,8 +134,10 @@ class ImportEventsTest(unittest.TestCase):
                         {'fetch_failure': RuntimeError('fetch unavailable')}):
             with self.subTest(options=options):
                 events = self.imported(result, **options)
-                events.publish.assert_any_call('scrape', {'imported': {
-                    'added': 1, 'duplicates': 0, 'invalid': 0, 'ids': [11]}})
+                payloads = [c.args[1]['imported'] for c in events.publish.call_args_list if 'imported' in c.args[1]]
+                self.assertEqual(payloads, [{'added': 1, 'duplicates': 0, 'invalid': 0, 'ids': [11]}])
+                self.assertEqual(self.stages(events), ['reading', 'backup_failed', 'imported'] if 'backup_failure' in options
+                                 else ['reading', 'imported', 'fetch_failed'])
                 events.queue_fetch.assert_called_once_with([11])
 
 

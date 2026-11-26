@@ -123,13 +123,16 @@
   onMount(() => { act('load', load) })
 </script>
 
-<GroupBox active={adding || testing} aria-label="Site logins">
+<GroupBox class="site-sessions" active={adding || testing} aria-label="Site logins">
   <Label as="span" id={titleId || undefined} tabindex={titleId ? -1 : undefined}>Site logins<InfoTip label="Which features use logins, and how they are protected"><span><b>Download videos:</b> yt-dlp can use your saved login to retrieve the video or its thumbnail. <b>Fetch link info:</b> the yt-dlp part can use it for thumbnails, titles, creators and captions. <b>Analyze videos:</b> only if yt-dlp must download a missing video first. <b>Automatic scrapers:</b> Facebook, Instagram, Reddit and Threads can sign in to their browser with a matching imported login. <b>Test link access:</b> checks link details with yt-dlp and the saved cookies, without downloading.</span><span>Once saved, cookies are supplied to yt-dlp for download and link-info requests, including public links; yt-dlp uses the ones that match the requested site. The public preview in Add, CSV/JSON imports, AI work on existing content and Google Drive sync never use them. Cookies do not grant access beyond your account or guarantee that a site allows a download; expired ones may need replacing.</span><span>On Windows, saved logins are encrypted for your Windows account and kept out of library and Drive copies, so a new PC needs them saved again. This does not protect against programs running as you; old exports and browser profiles stay separate and unencrypted. Saved does not mean signed in: only a test shows whether the site accepts a login. Browser scrapers remember a login only when you tick Remember; Use this login for downloads copies only that site's cookies into downloads.</span></InfoTip></Label>
   <div>
     <Hint>Only for posts that need you signed in. Many public videos, Facebook reels included, download without a login.</Hint>
     {#if saved.length}
       <ItemList items={saved} key={s => s.slot} label="Saved logins">
-        {#snippet item(s)}<Status as="span" on={s.mode === 'protected' && s.status === 'Saved; not tested'} role="status">{SLOT_NAME[s.slot] ?? s.slot} · {statusOf(s)}{s.domains.length ? ` · ${s.domains.join(', ')} · ${s.usable} usable` : ''}</Status>{/snippet}
+        {#snippet item(s)}
+          <strong class="site-login-name">{SLOT_NAME[s.slot] ?? s.slot}</strong>
+          <Hint role="status">{statusOf(s)}{s.domains.length ? ` · ${s.domains.join(', ')} · ${s.usable} usable` : ''}</Hint>
+        {/snippet}
         {#snippet actions(s)}
           {#if s.slot.startsWith('browser-') && s.mode === 'protected'}<TextButton disabled={busy} aria-label={`Use the ${SITE_NAME[s.slot.slice(8)] ?? s.slot.slice(8)} login for downloads`} onclick={() => reuse(s.slot.slice(8))}>Use this login for downloads</TextButton>{/if}
           <TextButton disabled={busy} aria-label={`Forget ${SLOT_NAME[s.slot] ?? s.slot}…`} onclick={() => forget(s.slot)}>Forget saved access…</TextButton>
@@ -170,8 +173,8 @@
       <Hint id={id + '-test-h'}>Paste one Facebook, Instagram, Reddit or YouTube link. Brainamon reads its details with the saved login, without downloading. This can take up to a minute.</Hint>
     </div>
   {/if}
-  <span></span>
-  <div>
+  <span class="site-actions-label"></span>
+  <div class="site-actions">
     {#if doing && doing !== 'test' && doing !== 'load'}<Progress label={PROGRESS[doing]} />{/if}
     {#if done}<Hint role="status">{done}</Hint>{/if}
     {#if preview && !chosen && !adding}<Status on role="status">Saved a protected copy: {preview.domains.join(', ')}, {preview.usable} usable. Not tested yet.</Status>{/if}

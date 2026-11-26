@@ -7,7 +7,7 @@ import { t } from '../lib/i18n/index.ts'
 import { phoneWords } from './settings-words'
 import { isApp } from './native'
 import { driveStatus, driveWork, fmtAgo, mirrorSource, phone, pics, solo, source } from './state.svelte'
-import { pcLine, pcProgress, vault } from './vault/auto.svelte'
+import { pcLine, pcProgress, PC_STALE_MS, vault } from './vault/auto.svelte'
 import { network, syncPaused, syncPauseReason } from './network.svelte'
 import { backup } from './backup.svelte'
 import { token } from './mirror/pairing'
@@ -30,7 +30,10 @@ export function syncLanes(): Lane[] {
   if (backup.task && !backup.busy) out.push({ key: 'drive', name: dname, tag: backup.task.paused ? 'paused' : 'waiting', active: true, text: backup.error || t('backup.lane.savedTask'), pct: null })
   else if (paused) out.push({ key: 'drive', name: dname, tag: 'paused', active: false, text: t('backup.lane.resume'), pct: null })
   else if (work) out.push({ key: 'drive', name: dname, tag: 'running', active: true, text: work.text, pct: work.pct })
-  else if (nativeSync.supported && nativeSync.state && !['idle', 'syncing'].includes(nativeSync.state)) out.push({ key: 'drive', name: dname, tag: ['queued', 'retry', 'offline', 'wifi'].includes(nativeSync.state) ? 'waiting' : 'error', active: false, text: nativeSyncText(), pct: null })
+  else if (nativeSync.supported && nativeSync.state && !['idle', 'syncing'].includes(nativeSync.state)) {
+    const tag = nativeSync.state === 'paused' ? 'paused' : ['queued', 'retry', 'offline', 'wifi'].includes(nativeSync.state) ? 'waiting' : 'error'
+    out.push({ key: 'drive', name: dname, tag, active: false, text: nativeSyncText(), pct: null })
+  }
   else out.push({ key: 'drive', name: dname, tag: drive.ok ? 'idle' : drive.lamp, active: false, pct: null,
                   text: drive.why || (phone.sync?.end ? phone.sync.msg : t('backup.lane.copy', { ago: fmtAgo(phone.synced) })) })
 
@@ -56,7 +59,14 @@ export function syncLanes(): Lane[] {
 
     if (v.opts.on && drive.ok && !paused) {
       const pr = v.pc ? pcProgress(v.pc, phoneWords) : null
-      out.push({ key: 'pc', name: t('backup.lane.pcVault'), tag: pr ? 'running' : 'idle', active: !!pr, pct: pr?.pct ?? null,
+      let tag = 'waiting'
+      if (v.pc) {
+        const { state, at } = v.pc
+        if (state === 'syncing' || state === 'starting') tag = phone.now - at <= PC_STALE_MS ? 'running' : 'waiting'
+        else if (state === 'brake') tag = 'held'
+        else tag = ['error', 'off', 'stopping'].includes(state) ? state : 'idle'
+      }
+      out.push({ key: 'pc', name: t('backup.lane.pcVault'), tag, active: tag === 'running', pct: pr?.pct ?? null,
                  text: v.pc ? pcLine(v.pc, phoneWords) : v.pcRead ? t('backup.vault.pcFirst') : t('backup.lane.checking') })
     }
   }

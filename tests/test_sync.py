@@ -369,6 +369,26 @@ class TargetTest(Library):
                 if not failed_save:
                     self.assertEqual(len(saved), len(drive.files))
 
+    def test_existing_index_is_republished_after_an_interrupted_manifest_upload(self):
+        drive, key = FakeDrive(), mirror.MirrorKey.generate()
+        _, saved = self.publish(drive, key, {})
+        before = read_mirror(drive, key)[0]['files']
+        (self.data / 'notes' / 'new.md').write_text('New note', encoding='utf-8')
+        upload = drive.upload
+
+        def interrupt(name, **kwargs):
+            if name == key.name(mirror.MANIFEST):
+                raise ExportStopped()
+            return upload(name, **kwargs)
+
+        with mock.patch.object(drive, 'upload', side_effect=interrupt), self.assertRaises(ExportStopped):
+            DriveMirrorTarget(drive, key, saved, self.data, mirror.Options(),
+                              save=lambda put, drop: saved.update(put)).export(self.payload())
+        self.assertEqual(read_mirror(drive, key)[0]['files'], before)
+        result, _ = self.publish(drive, key, saved)
+        self.assertEqual(result.uploaded, 0)
+        self.assertIn('notes/new.md', read_mirror(drive, key)[0]['files'])
+
     def publish(self, drive, key, state, opts=None):
         saved = {}
         res = DriveMirrorTarget(drive, key, state, self.data, opts or mirror.Options(),
@@ -644,6 +664,102 @@ class Hub:
 
 
 class ServiceTest(Library):
+    def test_transfer_events_are_bounded_and_keep_latest_counts(self):
+        with mock.patch.object(sync_mod.time, 'monotonic', return_value=10), mock.patch.object(self.svc, '_emit') as emit:
+            self.svc._set(vault_total=100)
+            for done in range(100):
+                self.svc._set(progress=True, done=done, total=100)
+                self.svc._set(progress=True, vault_done=done)
+            self.assertEqual((self.svc.st['done'], self.svc.st['vault_done']), (99, 99))
+            self.assertEqual(emit.call_count, 3)
+            self.svc._set(progress=True, done=100, total=100)
+            self.svc._set(progress=True, vault_done=100)
+            self.assertEqual(emit.call_count, 5)
+
+    def test_one_time_backup_survives_pause_and_finishes_on_resume(self):
+        drive_client.save_token(self.svc.token_path, {'refresh_token': 'synthetic'})
+        entered = threading.Event()
+
+        def interrupted(stop):
+            entered.set()
+            stop.wait(5)
+            return False
+
+        with mock.patch.object(self.svc, '_publish', interrupted):
+            self.svc.publish_once()
+            self.assertTrue(entered.wait(5))
+            self.svc.turn_off()
+            self.assertTrue(self.wait(lambda: not self.svc.running))
+        self.assertIsNotNone(self.svc.intents.find('one_shot_publish'))
+        self.svc.resume()
+        self.assertTrue(self.wait(lambda: not self.svc.running and not self.svc.intents.find('one_shot_publish')))
+        status = self.svc.status()
+        self.assertGreater(status['last_publish'], 0)
+        self.assertFalse(status['on'])
+
+    def test_preparing_attachment_files_does_not_hold_the_library_writer(self):
+        drive_client.save_token(self.svc.token_path, {'refresh_token': 'synthetic'})
+        inspecting, release = threading.Event(), threading.Event()
+        is_file = Path.is_file
+
+        def slow_file(path):
+            if path.name == 'thumb.jpg' and path.parent.parent == self.data / 'items':
+                inspecting.set()
+                if not release.wait(5):
+                    raise AssertionError('Library write was blocked by the attachment scan')
+            return is_file(path)
+
+        with mock.patch.object(Path, 'is_file', slow_file):
+            worker = threading.Thread(target=self.svc._publish)
+            worker.start()
+            try:
+                self.assertTrue(inspecting.wait(5))
+                self.writer.call(lambda db: db.set_setting('test_foreground_edit', 'saved'), timeout=2)
+            finally:
+                release.set()
+                worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertGreater(self.svc.status()['last_publish'], 0)
+
+    def test_one_time_backup_honors_a_scheduled_retry(self):
+        drive_client.save_token(self.svc.token_path, {'refresh_token': 'synthetic'})
+        publish = self.svc._publish
+        attempts = []
+
+        def retry_once(stop):
+            attempts.append(1)
+            if len(attempts) == 1:
+                self.svc._set(state='error', error='Slow down.', error_code='rate_limited', error_action='wait')
+                return False
+            return publish(stop)
+
+        with mock.patch.object(self.svc, '_publish', retry_once), mock.patch.object(sync_mod, 'POLL', .02), mock.patch.object(sync_mod, 'RETRY', .1):
+            self.svc.publish_once()
+            self.assertTrue(self.wait(lambda: not self.svc.running and not self.svc.intents.find('one_shot_publish')))
+        self.assertEqual(len(attempts), 2)
+        self.assertGreater(self.svc.status()['last_publish'], 0)
+        self.assertFalse(self.svc.status()['on'])
+
+    def test_failed_manual_refresh_retries_without_a_new_edit(self):
+        drive_client.save_token(self.svc.token_path, {'refresh_token': 'synthetic'})
+        published, failed, retried = threading.Event(), threading.Event(), threading.Event()
+        results = iter([(published, True), (failed, False), (retried, True)])
+
+        def publish(stop):
+            milestone, ok = next(results)
+            milestone.set()
+            return ok
+
+        with mock.patch.object(self.svc, '_publish', publish), mock.patch.object(sync_mod, 'POLL', .02), mock.patch.object(sync_mod, 'RETRY', .1):
+            self.svc.turn_on()
+            try:
+                self.assertTrue(published.wait(5))
+                self.svc.upload_now()
+                self.assertTrue(failed.wait(5))
+                self.assertTrue(retried.wait(5))
+            finally:
+                self.svc.turn_off()
+
     def test_failed_intent_write_never_publishes_or_executes_rejected_reset(self):
         from server import intents
         drive_client.save_token(self.svc.token_path, {'refresh_token': 'synthetic'})
@@ -3183,7 +3299,8 @@ class ServiceTest(Library):
     def test_switch_account_deletes_the_old_copy_only_after_the_new_backup_is_complete(self):
         old_ids, bob, revoked = self.switch_account(True, fail_first_upload=True)
         self.assertEqual(self.svc.status()['task']['kind'], 'switch_account')
-        self.assertTrue(self.wait(lambda: self.has_manifest(bob) and self.svc.status()['state'] == 'idle'), self.svc.status())
+        self.assertTrue(self.wait(lambda: self.svc.status()['state'] == 'error'), self.svc.status())
+        self.assertFalse(self.has_manifest(bob))
         self.assertTrue(old_ids <= set(self.drive.files))                     # the first backup in bob's account was partial: nothing deleted
         self.assertEqual(self.svc.intents.find('switch_account')['stage'], 'signing-in')
         self.assertTrue(drive_client.load_token(self.svc.previous_token_path))   # the old sign-in is kept until then
@@ -3222,7 +3339,7 @@ class ServiceTest(Library):
             self.assertTrue(self.wait(lambda: (self.svc.intents.find('reset_backup') or {}).get('stage') == 'backing-up'))
             self.assertNotEqual(self.svc._key().master, old_key.master)
             self.assertEqual(self.writer.read(lambda db: db.get_setting('cloud_upload', '')), 'on')
-            self.assertTrue(self.wait(lambda: self.svc.status()['state'] == 'idle'), self.svc.status())
+            self.assertTrue(self.wait(lambda: self.svc.status()['state'] == 'error'), self.svc.status())
             self.assertTrue(old_ids <= set(self.drive.files))                 # a partial new backup deletes nothing
             self.assertEqual(self.svc.intents.find('reset_backup')['stage'], 'backing-up')
             self.svc.poke(force=True)

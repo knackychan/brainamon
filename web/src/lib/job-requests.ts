@@ -14,6 +14,7 @@ import CanvasProposalBody from '../components/CanvasProposalBody.svelte'
 interface JobRequest {
   id: number; type?: 'job'; kind: string; ids: number[]; source: string; state: string
   preview: { count: number; provider?: string; model?: string }
+  video_url?: string
 }
 interface NoteRequest {
   id: number; type: 'note'; topic: string; excerpt: string; chars: number; sources: number[]; source: string; state: string
@@ -59,6 +60,7 @@ export function requestLabel(r: RequestSnapshot): string {
   if (r.type === 'category') return `Move ${plural(r.ids.length, 'item')} to ${r.category}`
   if (r.type === 'category_batch') return `Category batch · ${plural(r.entries.length, 'item')}`
   if (r.type === 'canvas_proposal') return `${r.preview.target.new ? 'New canvas' : 'Add to canvas'}: ${r.preview.target.name}`
+  if (r.video_url) return `Video report · ${r.video_url}`
   return `${KINDS[r.kind]?.label ?? r.kind} · ${plural(r.preview.count, 'item')}`
 }
 
@@ -92,7 +94,7 @@ function confirmRequest(o: { title: string; msg: string; detail?: string; ok: st
   })
 }
 
-interface Answered { saved?: string | null; moved?: number | null; canvas?: { canvas_id: string; name: string; added: number; moved: number } | null }
+interface Answered { saved?: string | null; moved?: number | null; started?: { item_id?: number; report_exists?: boolean } | null; canvas?: { canvas_id: string; name: string; added: number; moved: number } | null }
 
 async function send(id: number, ok: boolean | null): Promise<Answered | null> {
   if (ok === null) return null
@@ -111,6 +113,16 @@ async function ask(r: JobRequest) {
   const k = KINDS[r.kind], n = r.preview.count
   const model = r.preview.model ? `${r.preview.provider} · ${r.preview.model}` : 'the model from Settings'
   const ids = r.ids.slice(0, 20).join(', ') + (r.ids.length > 20 ? ', ...' : '')
+  if (r.video_url) {
+    const ok = await confirmRequest({
+      title: 'Create a video report?', code: 'JOB-02', ok: 'Create report',
+      msg: `${r.source} wants to ${r.ids.length ? `use item No.${r.ids[0]}` : 'save this video to your library'} and run Analyze with ${model}.`,
+      detail: `${r.video_url} · 1 video. Estimated cost: about $${k.cost.toFixed(2)}.`,
+    })
+    const result = (await send(r.id, ok))?.started
+    if (result) toast(result.report_exists ? `Item No.${result.item_id} already has a report.` : `Creating the report for item No.${result.item_id}.`)
+    return
+  }
   const ok = await confirmRequest({
     title: `${r.source} asks: ${k.label} ${plural(n, 'item')}?`, code: 'JOB-02', ok: `${k.name} ${n}`,
     msg: `${r.source} wants to run ${k.label} on items it picked. Only items still missing this step run; nothing is replaced.`

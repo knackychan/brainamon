@@ -18,9 +18,11 @@ export function openProgress() {
 }
 
 export function openProcessing(initial?: NeedKey, ids?: number[]) {
+  const from = ids || lib.sel.size ? 'selection' : 'visible'
   openWin({
-    id: 'processing', title: 'Process items', code: 'JOB-01', w: 680, body: ProcessingWin,
-    props: { initial, ids: ids ?? (lib.sel.size ? [...lib.sel] : [...lib.visIds]), scope: ids ? 'Chosen items' : lib.sel.size ? 'Selected items' : 'Visible items' },
+    id: 'processing', title: 'Process items', code: 'JOB-01', w: 1060, cls: 'processing-win', body: ProcessingWin,
+    props: { initial, ids: ids ? [...ids] : from === 'selection' ? [...lib.sel] : [...lib.visIds], from,
+      scope: ids ? 'chosen' : from === 'selection' ? 'selected' : 'visible' },
   })
 }
 

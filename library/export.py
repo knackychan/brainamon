@@ -171,7 +171,7 @@ def export_items_csv(db: Database, path) -> int:
 
 
 def build_export_payload(db: Database, canvas_store=None, thumb_sources=None,
-                         mirror: bool = False, vectors_model: str = '') -> dict:
+                         mirror: bool = False, vectors_model: str = '', *, defer_item_files: bool = False) -> dict:
     """Read the library into a JSON-serializable dict. Reads only.
 
     `thumbs` is the manifest: key -> 'thumbs/<key>.jpg' or None. Pass the dict
@@ -181,9 +181,12 @@ def build_export_payload(db: Database, canvas_store=None, thumb_sources=None,
     mirror=True is the Google Drive mirror's read (library/mirror.py, run on the server's
     Writer by server/sync.py): every item also carries uid, favourite, modified, analysis_done,
     its notes and transcript, and `reports` stays empty (the mirror reads report.md itself, off
-    the Writer, and has_report only says the file is there). vectors_model adds `vectors`:
+    the Writer, and has_report only says the file is there). With defer_item_files, the mirror
+    also discovers thumbnails and reports on its worker. vectors_model adds `vectors`:
     {'model', 'rows': [(item_id, dim, float32 blob)]} for that embedding model."""
-    if thumb_sources is None:
+    if defer_item_files:
+        thumb_sources = {}
+    elif thumb_sources is None:
         thumb_sources = collect_thumb_sources(db, canvas_store)
 
     extra = (", uid, favourite, analysis_done, notes, COALESCE(transcript, '') AS transcript"
@@ -202,7 +205,7 @@ def build_export_payload(db: Database, canvas_store=None, thumb_sources=None,
         thumbs[key] = f'thumbs/{key}.jpg' if has_thumb else None
         report_file = db.items_dir / key / 'report.md'
         if mirror:
-            if report_file.is_file():
+            if not defer_item_files and report_file.is_file():
                 reports[key] = ''
         elif report_file.is_file():
             try:
@@ -227,7 +230,7 @@ def build_export_payload(db: Database, canvas_store=None, thumb_sources=None,
             'ai_desc': r['ai_desc'] or '',
             'processed': bool(r['processed']),
             'has_transcript': bool(r['has_transcript']),
-            'has_thumb': has_thumb,
+            'has_thumb': None if defer_item_files else has_thumb,
             'has_report': key in reports,
             'created': r['created'] or r['modified'] or 0,
         })

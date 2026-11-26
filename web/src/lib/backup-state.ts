@@ -227,6 +227,7 @@ export function backupState(c: ModelCloud | null, rec: RecoveryView | null | 'er
     return hero(`task-${task.kind}`, 'working', 'busy', `${task.title} · step ${task.step} of ${task.of}.`, { detail: !online ? 'Waiting for the connection.' : undefined })
   }
   if (rotating && !removal) return hero('foreign-rotation', 'failed', 'next', c.rotation_lock || 'A phone removal in another library must finish first.')
+  if (!c.on && c.state === 'error' && c.error) return hero('one-time-error', 'failed', 'next', c.error, { detail: 'Automatic backup is off.', primary: tryAgain })
   if (!backedUp) {
     if (!c.on) return hero('backup-off-first', 'empty', 'next', `Google Drive connected (${c.account}). Backup is off.`, { primary: act('turn-on', W.turnOn) })
     if (!online) return hero('first-offline', 'working', 'busy', "Can't reach Google Drive. The first backup continues when the connection returns.", { detail: 'Your library stays on this PC meanwhile.' })
@@ -240,6 +241,7 @@ export function backupState(c: ModelCloud | null, rec: RecoveryView | null | 'er
   if (!online) return hero('offline', 'working', 'busy', "Can't reach Google Drive. Changes stay on this PC and back up when the connection returns.", { detail: 'Phones keep syncing for up to an hour; after that their edits wait on the phone.' })
   if (c.error_code === 'drive_full') return hero('drive-full', 'failed', 'next', 'Google Drive is full. Recent changes are not backed up yet.', { detail: 'Free space in Google Drive, or back up fewer videos in Backup below.', primary: waits || c.error_action === 'none' ? undefined : tryAgain }, 'backup')
   if (c.state === 'error' && c.error) return waits || c.error_action === 'none' ? hero('waiting', 'working', 'busy', c.error) : hero('error', 'failed', 'next', c.error, { primary: tryAgain })
+  if (!task && r?.check?.state !== 'queued' && ['starting', 'publishing'].includes(c.state)) return hero('backing-up', 'working', 'busy', `Backing up ${c.total ? plural(c.total, 'change') : 'recent changes'}. Last complete backup ${since}.`, { detail: c.total ? `${num(c.done)} of ${num(c.total)} files.` : c.upload_step || undefined, quiet: c.running ? [pauseAct] : [] })
   if (c.rotation === 'complete' && c.rotation_locked_at && !(local.dismissedRemoval ?? local.dismissedNotice) && !phones.length)
     return hero('phones-removed', 'done', 'done', `All phones removed at ${hm(c.rotation_locked_at)}.`, { detail: 'Add each phone you keep again: its unsent edits arrive then.', primary: act('add-phone', W.addPhone), quiet: [act('hide', 'Hide')] })
   if (fileOutdated) return hero('file-outdated', 'done', 'done', `Your library is safe: backed up at ${since}, unlocked by your passphrase.`, { detail: 'Your old recovery file stopped working when phones were removed. Saving a replacement is optional, in case you forget your passphrase.', quiet: [act('save-file', W.saveNewFile)] })
@@ -254,7 +256,6 @@ export function backupState(c: ModelCloud | null, rec: RecoveryView | null | 'er
   }
   if (r?.updated && !(local.dismissedUpdate ?? local.dismissedNotice) && now - r.updated.at < 7 * DAY)
     return hero('updated', 'done', 'done', `Updated to the backup from ${when(r.updated.published)}. This PC is the backup PC again.`, { detail: r.updated.kept ? `Kept this PC's ${plural(r.updated.kept, 'earlier change')} in a copy of its library database (before update, ${day(r.updated.at)}); not in the newer library.` : undefined, quiet: [act('hide', 'Hide')] })
-  if (['starting', 'publishing'].includes(c.state)) return hero('backing-up', 'working', 'busy', `Backing up ${c.total ? plural(c.total, 'change') : 'recent changes'}. Last complete backup ${since}.`, { detail: c.total ? `${num(c.done)} of ${num(c.total)} files.` : c.upload_step || undefined, quiet: c.running ? [pauseAct] : [] })
   return hero('safe', 'done', 'done', `Your library is safe: backed up at ${since}, unlocked by your passphrase${r!.verified_at ? ` or ${W.file}` : ''}.`, { detail: phones.length ? `${phoneSummary} These are periodic reports, not a live connection status.` : undefined })
 }
 

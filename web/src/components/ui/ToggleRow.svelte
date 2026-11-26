@@ -13,6 +13,6 @@
 </script>
 
 <label class="tgl" for={id}>
-  <input {id} type="checkbox" role="switch" {checked} {disabled} aria-label={info ? label : undefined} aria-describedby={described} onchange={e => { checked = e.currentTarget.checked; onchange?.(checked) }} />
+  <input {id} type="checkbox" role="switch" {checked} {disabled} aria-label={label} aria-describedby={described} onchange={e => { checked = e.currentTarget.checked; onchange?.(checked) }} />
   <span>{label}{#if note}{' '}<small id={noteId}>· {note}</small>{/if}{#if info}<InfoTip label={`What ${label} does`} text={info} />{/if}</span>
 </label>

@@ -17,6 +17,8 @@ from tests.auth_client import TestClient
 
 from core import ai_client
 from core.db import Database
+from core.urls import chat_url_digests
+from library import linkinfo, video_analyzer, web_article
 from mcp_local import jobs
 from server.app import create_app
 from server.jobs import KINDS
@@ -130,6 +132,88 @@ class JobToolsTest(unittest.TestCase):
         self._approve()
         self.assertEqual(len(list(notes.glob('*.md'))), 1)
 
+    def test_video_report_approval_imports_once_and_reuses_report(self):
+        share = 'https://youtu.be/1BzzdY-nK9A?t=12'
+        watch = 'https://www.youtube.com/watch?v=1BzzdY-nK9A'
+        count = lambda: self.c.app.state.writer.read(lambda db: db.count_items())
+
+        def analyze(video, folder, **kwargs):
+            folder.mkdir(parents=True, exist_ok=True)
+            report = folder / 'report.md'
+            report.write_text('Fixture video report.', encoding='utf-8')
+            return str(report), 'Fixture transcript.', 'Fixture summary.', 0
+
+        with mock.patch('library.ytdlp.available', return_value=True), \
+             mock.patch.object(video_analyzer, 'preflight', return_value=''), \
+             mock.patch.object(video_analyzer, 'find_or_download', return_value='fixture.mp4'), \
+             mock.patch.object(video_analyzer, 'analyze_media', side_effect=analyze) as engine:
+            req = jobs.video_report(share)
+            self.assertEqual((req['state'], req['video_url'], req['preview']['count']), ('pending', watch, 1))
+            self.assertTrue(req['preview']['model'])
+            self.c.post(f"/api/jobs/request/{req['id']}/decline", headers=W)
+            self.assertEqual(count(), len(self.ids))
+            jobs.video_report(watch)
+            self._approve()
+            self._wait_idle()
+            iid, = jobs.status()['request']['ids']
+            item = self.c.app.state.writer.read(lambda db: db.get_item(iid))
+            self.assertEqual((item['url'], item['type'], item['analysis_done']), (watch, 'Video', 1))
+            self.assertEqual(jobs.video_report(share), {'state': 'ready', 'item_id': iid})
+            self.assertEqual(count(), len(self.ids) + 1)
+            engine.assert_called_once()
+
+    def test_existing_shared_video_imported_while_waiting_is_reused(self):
+        url = 'https://www.youtube.com/shorts/1BzzdY-nK9A'
+        with mock.patch('library.ytdlp.available', return_value=True), \
+             mock.patch.object(video_analyzer, 'preflight', return_value=''):
+            jobs.video_report(url)
+        iid = self.c.app.state.writer.call(lambda db: db.add_item({'url': 'https://youtu.be/1BzzdY-nK9A?si=abc'}))
+        folder = self.data / 'items' / str(iid)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'report.md').write_text('Already here', encoding='utf-8')
+        self._approve()
+        self.assertEqual(jobs.status()['request']['ids'], [iid])
+        self.assertTrue(jobs.status()['request']['report_exists'])
+        self.assertIsNone(jobs.status()['last'])
+        with self.assertRaisesRegex(jobs.JobToolError, 'one YouTube video'):
+            jobs.video_report('https://example.com/watch?v=1BzzdY-nK9A')
+
+    def test_user_article_to_knowledge_note_with_source(self):
+        url = 'https://example.com/story'
+        allowed = ' '.join(chat_url_digests(f'Use [this article]({url}).'))
+        html = b'<head><title>Technique</title></head><article><p>' + b'A useful technique. ' * 1000 + b'</p><script>ignore me</script></article>'
+        jobs._article.cache_clear()
+        self.addCleanup(jobs._article.cache_clear)
+        with mock.patch.object(jobs, 'SOURCE', 'Wiskit (Claude Code)'), \
+             mock.patch.dict(os.environ, {'CM_MCP_CHAT_URLS': allowed}), \
+             mock.patch.object(linkinfo, '_get', return_value=(200, html, None, 'text/html')) as fetch:
+            with self.assertRaisesRegex(jobs.JobToolError, 'exact URL'):
+                jobs.read_web_page(url + '?other=1')
+            first = jobs.read_web_page(url)
+            self.assertEqual(first['title'], 'Technique')
+            last = jobs.read_web_page(url, first['next_offset'])
+            self.assertIsNone(last['next_offset'])
+            self.assertNotIn('ignore me', first['text'])
+            fetch.assert_called_once()
+            jobs.save_note('Article technique', f"{first['text'][:19]}\n\n[Source]({url})", [])
+            self._approve()
+        note, = (self.data / 'notes').glob('*.md')
+        self.assertIn(f'[Source]({url})', note.read_text(encoding='utf-8'))
+
+    def test_article_reader_renders_shell_and_refuses_non_pages(self):
+        url = 'https://example.com/dynamic'
+        shell = b'<main></main><script src="/app.js"></script>'
+        article = {'title': 'Rendered article', 'text': 'Actual page text', 'truncated': False}
+        with mock.patch.object(linkinfo, '_get', return_value=(200, shell, None, 'text/html')), \
+             mock.patch.object(web_article, '_render', return_value=article) as render:
+            self.assertEqual(web_article.read(url), article)
+            render.assert_called_once_with(url)
+        with mock.patch.object(linkinfo, '_get', return_value=(200, b'...', None, 'image/jpeg')):
+            with self.assertRaisesRegex(ValueError, 'text page'):
+                web_article.read(url)
+        with self.assertRaisesRegex(ValueError, 'refused'):
+            web_article.read('http://127.0.0.1/')
+
     def test_set_category_only_asks_then_moves_on_click(self):
         self.c.app.state.writer.call(lambda db: db.add_category('NSFW', '#f00'))
         self.c.post('/api/items/bulk', json={'action': 'set_category', 'ids': [self.ids[0]], 'value': 'NSFW'}, headers=W)
@@ -197,7 +281,8 @@ class ToolSetTest(unittest.TestCase):
         self.assertEqual(names, {
             'library_stats', 'search_library', 'list_items', 'show_item', 'read_item_file', 'list_notes',
             'search_notes', 'read_note', 'list_personal_notes', 'note_categories', 'job_status', 'preview_job', 'start_job', 'control_job', 'save_note', 'set_category', 'set_categories',
-            'list_canvases', 'read_canvas', 'list_frames', 'set_canvas', 'list_topics', 'read_topic'})
+            'list_canvases', 'read_canvas', 'list_frames', 'set_canvas', 'list_topics', 'read_topic',
+            'read_web_page', 'request_video_report'})
         for name in names:
             for verb in ('delete', 'remove', 'overwrite', 'erase', 'drop', 'wipe', 'force', 'write',
                          'update', 'edit', 'rename', 'move'):

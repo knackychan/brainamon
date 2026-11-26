@@ -290,8 +290,8 @@
           <div class="upload-controls" id="setup-recovery">
             <SectionTitle>Recovery</SectionTitle>
             <Status state={backup.rows.recovery.tone}>{backup.rows.recovery.text}</Status>
-            <Hint>Choose and check your recovery passphrase and file in Settings, on the Backup &amp; phones page. Recovery protects the key; only successful uploads protect the latest content.</Hint>
-            <div class="setup-actions"><Button size="sm" disabled={!cloud.signed_in} aria-describedby={cloud.signed_in ? undefined : 'setup-recovery-why'} onclick={() => openSettings('backup', 'set-s-sync-recovery')}>Recovery in Backup &amp; phones</Button></div>
+            <Hint>Choose and check your recovery passphrase and file in Settings, on the Backup &amp; recovery page. Recovery protects the key; only successful uploads protect the latest content.</Hint>
+            <div class="setup-actions"><Button size="sm" disabled={!cloud.signed_in} aria-describedby={cloud.signed_in ? undefined : 'setup-recovery-why'} onclick={() => openSettings('backup', 'set-s-sync-recovery')}>Recovery in Backup &amp; recovery</Button></div>
             {#if !cloud.signed_in}<Hint id="setup-recovery-why">Available once Google Drive is connected.</Hint>{/if}
           </div>
           {#if cloud.error}<Hint tone="error" role="alert">{cloud.error}</Hint>{/if}

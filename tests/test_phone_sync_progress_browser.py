@@ -7,6 +7,51 @@ from tests import test_phone_i18n_browser as scenes
 
 
 class PhoneSyncProgress(unittest.TestCase):
+    def test_sync_failure_releases_controls_and_overlapping_reads_share_the_result(self):
+        from playwright.sync_api import expect
+
+        with mobile_browser() as (browser, base), synthetic_phone(browser, base, 390, 844, 'light') as (page, errors):
+            page.goto(base + '/mobile.html#/more', wait_until='domcontentloaded')
+            page.wait_for_function("async()=>{const {phone}=await import('/src/mobile/state.svelte.ts');return phone.tried && !phone.refreshing}")
+            result = page.evaluate("""async()=>{
+              const {mirrorSource:m,phone,refresh,syncNow}=await import('/src/mobile/state.svelte.ts');
+              const {actionBusy}=await import('/src/mobile/actions.ts');
+              const load=m.changes.load;
+              m.changes.load=async()=>{throw Error('Synthetic journal read failed')};
+              try { await syncNow() } finally { m.changes.load=load }
+              const failed=phone.sync;
+              const original=m.rows;
+              let reads=0,fail;
+              m.rows=()=>{reads++;return new Promise((_,reject)=>{fail=reject})};
+              try {
+                const first=refresh(),second=refresh();
+                const navigation=actionBusy('manage-backup'),resume=actionBusy('resume-sync');
+                fail(Error('Synthetic interrupted read'));
+                return {failed,reads,navigation,resume,outcomes:await Promise.all([first,second])};
+              } finally { m.rows=original }
+            }""")
+            self.assertEqual(result['failed']['end'], 'error')
+            self.assertIn('Synthetic journal read failed', result['failed']['msg'])
+            self.assertEqual(result['failed']['steps'][0]['state'], 'err')
+            self.assertEqual(result['reads'], 1)
+            self.assertFalse(result['navigation'] or result['resume'])
+            self.assertTrue(result['outcomes'][0])
+            self.assertEqual(result['outcomes'][0], result['outcomes'][1])
+            solo = page.evaluate("""async()=>{
+              const {mirrorSource:m,phone,refresh}=await import('/src/mobile/state.svelte.ts');
+              const original=m.flush, synced=phone.synced;
+              try {
+                m.flush=async()=>{throw Error('Synthetic send failure')};
+                const failed=await refresh();
+                m.flush=async()=>0;
+                return {failed,local:await refresh(),sameTime:phone.synced===synced};
+              } finally { m.flush=original }
+            }""")
+            self.assertEqual(solo, {'failed': 'Synthetic send failure', 'local': '', 'sameTime': True})
+            page.locator('a[href="#/more/sync"]').click()
+            expect(page.locator('.m-settings-chips button').first).to_be_enabled()
+            self.assertEqual(errors, [])
+
     def test_native_progress_replaces_read_placeholder_and_vault_details_wrap(self):
         from playwright.sync_api import expect
 

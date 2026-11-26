@@ -29,7 +29,7 @@ import { languageWorkChanged, registerLanguageCheck } from '../language-switch.t
 export interface VaultOpts { on: boolean; uri: string; name: string }
 // outcome: how the last round ended ('' before the first one)
 export type VaultOutcome = '' | 'ok' | 'waiting' | 'error' | 'brake' | 'stopped'
-export const vault = $state({ opts: { on: false, uri: '', name: '' } as VaultOpts, busy: false, picking: false, stopping: false, queued: false, line: '', brake: '', step: '',
+export const vault = $state({ opts: { on: false, uri: '', name: '' } as VaultOpts, busy: false, picking: false, saving: false, stopping: false, queued: false, line: '', brake: '', step: '',
                               outcome: '' as VaultOutcome, lastAt: 0,
                               files: null as FileCounts | null, pct: null as number | null, pc: null as PcStatus | null, pcRead: false,
                               legacy: 0 })      // leftover Content Manager/ copies the last round kept (spec 1b decision 3)
@@ -54,7 +54,7 @@ export function pcLine(p: PcStatus, words?: (key: string, params?: Record<string
   if (p.state === 'syncing') {
     if (Date.now() - p.at > PC_STALE_MS) return (words?.('backup.vault.stale', { when: when(p.at, !!words) }) ?? `No news from the PC since ${when(p.at)}: its round may have stopped`)
     const pr = pcProgress(p, words)
-    return `${p.step} ${p.done}/${p.total}${pr ? ` · ${pr.pct}%${pr.left ? ` · ${pr.left}` : ''}` : ''}`
+    return `${p.step}${p.total ? ` ${p.done}/${p.total}` : p.done ? ` · ${p.done}` : ''}${pr ? ` · ${pr.pct}%${pr.left ? ` · ${pr.left}` : ''}` : ''}`
   }
   if (p.state === 'off') return (words?.('backup.vault.pcOff', { when: when(p.at, !!words) }) ?? `Vault sync is off on the PC (Settings > Obsidian & map > Vault sync with phone) · reported ${when(p.at)}`)
   if (p.state === 'starting' || p.state === 'stopping') return (words?.(p.state === 'starting' ? 'backup.vault.pcStarting' : 'backup.vault.pcStopping', { when: when(p.at, !!words) }) ?? `${p.state === 'starting' ? 'Starting' : 'Stopping'} on the PC · reported ${when(p.at)}`)
@@ -81,22 +81,13 @@ export function watchPc(): () => void {
   return () => { live = false; clearTimeout(timer) }
 }
 
-export async function saveVaultOpts() { await kv.setRequired('vault', { ...vault.opts }) }
-
 let halt: (() => void) | null = null        // the running round's Stop
 let running = false                         // a round's own promise has not ended (an abandoned one still counts)
-registerLanguageCheck(() => vault.busy || vault.picking || vault.queued || running ? 'settings.language.unsavedWork' : null)
-
-// Stop syncing: the round stops after the file it is on; the panel shows it at once
-export function stopVault() {
-  halt?.()
-  vault.opts = { ...vault.opts, on: false }
-  void Promise.all([kv.setRequired('vault', { ...vault.opts }), nativeSyncPolicy({ vault: false })]).catch(e => { vault.line = nativeError('vault', e) })
-}
+registerLanguageCheck(() => vault.busy || vault.picking || vault.saving || vault.queued || running ? 'settings.language.unsavedWork' : null)
 
 // Choose / Start / Stop, shared by Settings > Sync (the vault's row) and Settings > Obsidian
 export async function pickVaultFolder() {
-  if (vault.picking || vault.busy || vault.queued || running) return
+  if (vault.picking || vault.saving || vault.busy || vault.queued || running) return
   vault.picking = true
   languageWorkChanged()
   // the chosen folder is the vault, so Open in Obsidian uses its name from now on (a name typed later still wins)
@@ -114,21 +105,24 @@ export async function pickVaultFolder() {
 }
 // Stop syncing is asked of the round first (it finishes the file it is on), then saved
 export async function setVaultOn(on: boolean) {
-  if (vault.picking) return
-  if (!on) stopVault()
+  if (vault.picking || vault.saving) return
+  vault.saving = true
+  languageWorkChanged()
+  if (!on) halt?.()
   try {
     const opts = { ...vault.opts, on }
     await nativeSyncPolicy({ vault: on })
     await kv.setRequired('vault', opts)
     vault.opts = opts
-    if (on) await runVault()
-  } catch (e) { vault.line = nativeError('vault', e) }
+  } catch (e) { vault.line = nativeError('vault', e); return }
+  finally { vault.saving = false; languageWorkChanged() }
+  if (on) await runVault()
 }
 
 // Remove old Brainamon pages (spec 1b decision 3): what is left of the classic Content Manager/ folder goes to
 // .trash, on the user's click, between rounds
 export async function removeOldPages() {
-  if (vault.busy || vault.queued || running || !source.vaultRemoveLegacy) return
+  if (vault.picking || vault.saving || vault.busy || vault.queued || running || !source.vaultRemoveLegacy) return
   vault.busy = true; vault.step = t('backup.vault.movingOld'); vault.line = ''
   languageWorkChanged()
   try {
@@ -145,7 +139,7 @@ export async function removeOldPages() {
 export const driveReading = () => phone.refreshing || (!!phone.sync && !phone.sync.end) || !phone.tried
 
 export async function runVault(force = false, auto = false) {
-  if (vault.picking || vault.busy || vault.queued || !vault.opts.on || !vault.opts.uri || !source.syncVault) return
+  if (vault.picking || vault.saving || vault.busy || vault.queued || !vault.opts.on || !vault.opts.uri || !source.syncVault) return
   if (syncPaused()) return
   if (auto && Date.now() - vault.lastAt < MIN_GAP_MS) return
   if (running) { vault.line = t('backup.vault.stillFinishing'); return }
@@ -153,9 +147,9 @@ export async function runVault(force = false, auto = false) {
   if (driveReading()) {
     vault.queued = true
     languageWorkChanged()
-    try { while (driveReading() && !syncPaused()) await new Promise(res => setTimeout(res, 500)) } finally { vault.queued = false; languageWorkChanged() }
+    try { while (!vault.saving && vault.opts.on && driveReading() && !syncPaused()) await new Promise(res => setTimeout(res, 500)) } finally { vault.queued = false; languageWorkChanged() }
     // the read decides: Google Drive may want a sign-in now, or Stop syncing came meanwhile
-    if (!vault.opts.on || !driveStatus().ok || syncPaused()) return
+    if (vault.saving || !vault.opts.on || !driveStatus().ok || syncPaused()) return
   }
   const stop = new AbortController()
   const t0 = Date.now()

@@ -2,6 +2,7 @@
   // Video tools (FFmpeg, ffprobe, yt-dlp, Deno, YouTube EJS) as one group: chips for the state, Check and set
   // up through winget (server/routes/settings.py), the per-tool rows under Advanced details. Shown in
   // Settings > Imports & downloads, Setup step 2 and Help.
+  import type { Snippet } from 'svelte'
   import { onMount, untrack } from 'svelte'
   import { api } from '../lib/api'
   import { on } from '../lib/events.svelte'
@@ -21,7 +22,7 @@
   import TextButton from './ui/TextButton.svelte'
   import ToolStatus from './ui/ToolStatus.svelte'
   // lead: Check and set up may be the state's primary (Settings gives the lead to one unfinished group at a time)
-  let { initial, initialInstall, titleId = '', lead = true, onready = (_ready: boolean) => {}, onstatus = (_line: Line) => {} }: { initial?: ToolsView; initialInstall?: InstallView; titleId?: string; lead?: boolean; onready?: (ready: boolean) => void; onstatus?: (line: Line) => void } = $props()
+  let { initial, initialInstall, titleId = '', lead = true, onready = (_ready: boolean) => {}, onstatus = (_line: Line) => {}, layout }: { layout?: Snippet<[Snippet, Snippet]>; initial?: ToolsView; initialInstall?: InstallView; titleId?: string; lead?: boolean; onready?: (ready: boolean) => void; onstatus?: (line: Line) => void } = $props()
   let tools = $state<ToolsView | null>(untrack(() => initial ?? null))
   let install = $state<InstallView | null>(untrack(() => initialInstall ?? null))
   let toolsDir = $state(untrack(() => initial?.tools_dir ?? ''))
@@ -139,16 +140,37 @@
   })
 </script>
 
+{#snippet main()}
 <GroupBox active={starting || installRunning} aria-label="Video tools" aria-busy={checking || toolsBusy || starting || installRunning || polling}>
   <Label as="span" id={titleId || undefined} tabindex={titleId ? -1 : undefined}>Video tools</Label>
   <div>
     <Status state={summary.tone} role="status">{summary.text}</Status>
     {#if !ready}<Hint>For video downloads, analysis and transcription; links and notes need none. Check and set up downloads what is missing with Windows Package Manager; Windows may ask for permission.</Hint>
       {#if needs.length}<p class="sr" role="status">Video tools need attention: {needs.join(', ')}.</p>{/if}{/if}
-    <div class="chips">
-      {#each names as name (name)}<ToolStatus name={CHIP[name]} state={chipState(name)} />{/each}
-      <ToolStatus name="YouTube EJS" state={ejsState} />
+    <ul class="chips" aria-label="Video tool status">
+      {#each names as name (name)}<li><ToolStatus name={CHIP[name]} state={chipState(name)} /></li>{/each}
+      <li><ToolStatus name="YouTube EJS" state={ejsState} /></li>
+    </ul>
+    {#if !layout}{@render advanced()}{/if}
+    {#if toolsError || dirError || startError}<Hint tone="error" role="alert">{toolsError || dirError || startError}</Hint>{/if}
+    {#if installRunning || starting}<Progress label={install?.step || 'Checking video tools'} />{/if}
+    {#if install?.error && !installRunning}<Hint tone="error" role="alert">{install.error}</Hint>{/if}
+    {#if blocked}
+      {#if install?.winget}<Hint>Windows blocked setup or a tool still needs attention. If permission is needed, continue in an administrator terminal and approve the Windows prompt.</Hint>
+      {:else}<Hint>Automatic setup needs <a href="https://apps.microsoft.com/detail/9nblggh4nns1" target="_blank" rel="noopener noreferrer">Microsoft App Installer</a>. Install or update it, then try again. Manual downloads are under More: tool folders, install by hand.</Hint>{/if}
+      {#if terminalOpened}<Hint role="status">Terminal opened. Finish the commands there, then click Check and set up to verify the tools.</Hint>{/if}
+    {/if}
+    {#if checking || toolsBusy}<Progress label="Looking for tools and checking that they work…" />{/if}
+    <div class="frow">
+      <Button variant={ready || !lead ? 'default' : 'pri'} size="sm" disabled={starting || checking || toolsBusy || installRunning || polling || terminalBusy} onclick={runInstall}>{starting || installRunning || polling ? 'Setting up…' : 'Check and set up'}</Button>
+      {#if blocked && install?.winget}<Button size="sm" disabled={terminalBusy || terminalOpened || starting || checking || polling} onclick={openTerminal}>{terminalBusy ? 'Opening…' : 'Open administrator terminal'}</Button>{/if}
+      <TextButton disabled={checking || toolsBusy || installRunning} aria-label={checking ? undefined : 'Check video tools again'} onclick={checkAgain}>{checking ? 'Checking…' : 'Check again'}</TextButton>
     </div>
+  </div>
+</GroupBox>
+{/snippet}
+
+{#snippet advanced()}
     <Disclosure id={titleId ? 'set-s-tools-more' : undefined} tabindex={titleId ? -1 : undefined} summary="More: tool folders, install by hand">
       <div class="tool-checklist">
         {#each names as name (name)}
@@ -186,22 +208,7 @@
         </Disclosure>
       </div>
     </Disclosure>
-  </div>
-  <span></span>
-  <div>
-    {#if toolsError || dirError || startError}<Hint tone="error" role="alert">{toolsError || dirError || startError}</Hint>{/if}
-    {#if installRunning || starting}<Progress label={install?.step || 'Checking video tools'} />{/if}
-    {#if install?.error && !installRunning}<Hint tone="error" role="alert">{install.error}</Hint>{/if}
-    {#if blocked}
-      {#if install?.winget}<Hint>Windows blocked setup or a tool still needs attention. If permission is needed, continue in an administrator terminal and approve the Windows prompt.</Hint>
-      {:else}<Hint>Automatic setup needs <a href="https://apps.microsoft.com/detail/9nblggh4nns1" target="_blank" rel="noopener noreferrer">Microsoft App Installer</a>. Install or update it, then try again. Manual downloads are under More: tool folders, install by hand.</Hint>{/if}
-      {#if terminalOpened}<Hint role="status">Terminal opened. Finish the commands there, then click Check and set up to verify the tools.</Hint>{/if}
-    {/if}
-    {#if checking || toolsBusy}<Progress label="Looking for tools and checking that they work…" />{/if}
-    <div class="frow">
-      <Button variant={ready || !lead ? 'default' : 'pri'} size="sm" disabled={starting || checking || toolsBusy || installRunning || polling || terminalBusy} onclick={runInstall}>{starting || installRunning || polling ? 'Setting up…' : 'Check and set up'}</Button>
-      {#if blocked && install?.winget}<Button size="sm" disabled={terminalBusy || terminalOpened || starting || checking || polling} onclick={openTerminal}>{terminalBusy ? 'Opening…' : 'Open administrator terminal'}</Button>{/if}
-      <TextButton disabled={checking || toolsBusy || installRunning} aria-label={checking ? undefined : 'Check video tools again'} onclick={checkAgain}>{checking ? 'Checking…' : 'Check again'}</TextButton>
-    </div>
-  </div>
-</GroupBox>
+{/snippet}
+
+
+{#if layout}{@render layout(main, advanced)}{:else}{@render main()}{/if}

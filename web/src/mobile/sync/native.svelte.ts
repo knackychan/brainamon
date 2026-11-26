@@ -55,6 +55,8 @@ export function nativeDriveText(): string {
   return step?.key ? t(step.key, { done: step.done ?? 0, total: step.total ?? 0 }) : t('shell.sync.reading', { where: t('shell.sync.whereDrive') })
 }
 export const nativeSyncError = (code: string) => Object.assign(new Error(nativeSyncText(code)), { code, displayKey: states[code] })
+// Android serializes these calls. A missing bridge reply must release foreground controls.
+const bridgeReply = <T,>(request: Promise<T>) => withTimeout(request, 30_000, nativeSyncText('attention'))
 let support: Promise<boolean> | undefined
 let implemented = false, disabled: Promise<unknown> | undefined
 export function nativeSyncSupported(): Promise<boolean> {
@@ -63,20 +65,21 @@ export function nativeSyncSupported(): Promise<boolean> {
     try { Object.assign(nativeSync, await withTimeout(S.status({}), 10_000, 'Sync did not respond.')); implemented = true; return nativeSync.supported }
     catch (e) {
       if ((e as { code?: string }).code === 'UNIMPLEMENTED' || /not implemented|not available/i.test(String(e))) return false
+      support = undefined
       throw e
     }
   })()
   return support.then(async ok => {
     if (ok && nativeSync.supported) return true
     // Foreground fallback may write the vault only after native ownership is released.
-    if (implemented) await (disabled ??= S.configure({ enabled: false }).then(() => S.barrier()).catch(e => { disabled = undefined; throw e }))
+    if (implemented) await (disabled ??= bridgeReply(S.configure({ enabled: false })).then(() => withTimeout(S.barrier(), 50_000, nativeSyncText('attention'))).catch(e => { disabled = undefined; throw e }))
     return false
   })
 }
 let policy: Promise<unknown> = Promise.resolve()
 export function nativeSyncPolicy(patch: Record<string, unknown>): Promise<void> {
   const update = policy.catch(() => {}).then(async () => {
-    if (await nativeSyncSupported()) Object.assign(nativeSync, await S.configure(patch))
+    if (await nativeSyncSupported()) Object.assign(nativeSync, await bridgeReply(S.configure(patch)))
   })
   policy = update
   return update
@@ -86,10 +89,10 @@ export async function nativeSyncBarrier() {
   if (await nativeSyncSupported()) await withTimeout(S.barrier(), 50_000, 'Sync is finishing a file. Retry shortly.')
 }
 export async function nativeCache<T>(owner: string, name: string): Promise<T | undefined> {
-  return (await S.cache({ owner, name })).value as T | undefined
+  return (await bridgeReply(S.cache({ owner, name }))).value as T | undefined
 }
-export const seedNativeVault = (owner: string, state: unknown) => S.seedVault({ owner, state })
-export const nativeReceipt = (owner: string, id: string) => S.receipt({ owner, id })
+export const seedNativeVault = (owner: string, state: unknown) => bridgeReply(S.seedVault({ owner, state }))
+export const nativeReceipt = (owner: string, id: string) => withTimeout(S.receipt({ owner, id }), 15_000, nativeSyncText('retry'), 'retry')
 export async function nativeUploads(owner: string, ids: string[], round: Promise<void>): Promise<void> {
   let settled = false, problem: unknown
   void round.then(() => { settled = true }, e => { settled = true; problem = e })
@@ -100,7 +103,7 @@ export async function nativeUploads(owner: string, ids: string[], round: Promise
     await new Promise(resolve => setTimeout(resolve, 500))
   }
 }
-export const stageNative = (owner: string, id: string, name: string, data: string) => S.stage({ owner, id, name, data })
+export const stageNative = (owner: string, id: string, name: string, data: string) => bridgeReply(S.stage({ owner, id, name, data }))
 let running: Promise<void> | undefined
 let reading: Promise<void> | undefined
 let checked = 0
@@ -112,9 +115,10 @@ export function nativeRound(force = false, legacy = false, dirty = false, onProg
   void reading.catch(() => {})
   running = (async () => {
     await policy
-    const { id } = await S.request({ force, legacy, uploads: dirty && !force && !legacy })
+    const { id } = await bridgeReply(S.request({ force, legacy, uploads: dirty && !force && !legacy }))
+    let queuedSince = 0
     for (;;) {
-      const observed = await S.status({ id })
+      const observed = await withTimeout(S.status({ id }), 15_000, nativeSyncText('attention'))
       Object.assign(nativeSync, observed)
       onProgress?.(nativeSync)
       // The complete library snapshot is usable while the independent vault round catches up.
@@ -124,6 +128,13 @@ export function nativeRound(force = false, legacy = false, dirty = false, onProg
         if (!['idle', 'attention'].includes(outcome)) throw nativeSyncError(outcome || 'retry')
         checked = Date.now(); return
       }
+      // Android keeps the request. A scheduled wait must not hold the page's refresh or journal guard.
+      if (observed.state === 'queued' || observed.state === 'retry') {
+        queuedSince ||= Date.now()
+        if ((observed.nextAt ?? 0) - Date.now() > 15_000 || Date.now() - queuedSince >= 15_000) {
+          throw nativeSyncError(observed.state)
+        }
+      } else queuedSince = 0
       // Native work continues independently; the page waits only to update the existing indicator.
       if (!(observed.state === 'retry' && observed.finished === false) && ['paused', 'wifi', 'offline', 'auth', 'access', 'permission', 'conflict', 'update', 'library', 'retry', 'key', 'unsupported'].includes(observed.state)) throw nativeSyncError(observed.state)
       await new Promise(resolve => setTimeout(resolve, 1000))

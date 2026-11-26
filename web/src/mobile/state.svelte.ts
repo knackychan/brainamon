@@ -225,7 +225,7 @@ export async function boot() {
   if (phone.motionOff !== MOTION.off) setMotion(!phone.motionOff)
   document.documentElement.classList.toggle('motion-off', phone.motionOff)
   const [rows, cats, tints, synced] = await Promise.all([kv.get<Row[]>('rows'), kv.get<Category[]>('cats'), kv.get<Record<string, string>>('tints'), kv.get<number>('synced')])
-  if (rows?.length) {
+  if (rows) {
     applyCats(cats ?? [])
     phone.rows = rows
     phone.tints = tints ?? {}
@@ -350,6 +350,9 @@ export function phoneFacts(words?: PhoneWords): PhoneFacts | null {
 export function phoneStatus(): PhoneState | null {
   const f = phoneFacts(phoneWords)
   const st = f && phoneState(f, phoneWords)
+  if (st && nativeSync.supported && ['queued', 'retry'].includes(nativeSync.state) && ['connecting', 'unreachable', 'in-sync', 'solo-ok'].includes(st.id)) {
+    return { ...st, id: 'connecting', tone: 'todo', text: nativeSyncText(), detail: '', action: null, lamp: '' }
+  }
   if (st?.id === 'connecting' && nativeSync.supported && nativeSync.state) {
     return { ...st, tone: nativeSync.state === 'syncing' ? 'busy' : 'todo',
       text: nativeSync.state === 'syncing' && nativeSync.phase !== 'vault' ? nativeDriveText() : nativeSyncText(), detail: '' }
@@ -472,9 +475,13 @@ function syncProblem(e: unknown): string {
   return nativeError('network', e)
 }
 
-// '' when the copy is fresh, else why not (the sync panel shows it)
-export async function refresh(step?: (key: SyncKey, note?: string) => void): Promise<string> {
-  if (phone.refreshing) return ''
+let currentRead: Promise<string> | undefined
+export function refresh(step?: (key: SyncKey, note?: string) => void): Promise<string> {
+  return currentRead ??= readLibrary(step).finally(() => { currentRead = undefined })
+}
+
+// Concurrent callers share the same result, including a failed read.
+async function readLibrary(step?: (key: SyncKey, note?: string) => void): Promise<string> {
   if (reconnecting()) return RECONNECT_BUSY
   if (mirrorSource && syncPaused()) { phone.loaded = true; phone.tried = true; return syncPauseReason(phoneWords) }
   const finishLanguageWork = beginLanguageWork()
@@ -485,6 +492,7 @@ export async function refresh(step?: (key: SyncKey, note?: string) => void): Pro
   const where = source.kind === 'mirror' ? t('shell.sync.whereDrive') : t('shell.sync.wherePc')
   const at = (text: string, frac: number) => { phone.read = { text, frac }; if (!phone.loaded) phone.load = { text, frac } }
   at(t('shell.sync.connectingTo', { where }), 0.05)
+  const previousRound = mirrorSource?.round
   try {
     const { rows, cats } = await source.rows((key, note) => {
       at(key === 'read' ? t('shell.sync.reading', { where }) : t('shell.sync.fetching'), key === 'read' ? 0.15 : PARTS_AT)
@@ -495,22 +503,28 @@ export async function refresh(step?: (key: SyncKey, note?: string) => void): Pro
     applyCats(cats)
     phone.rows = rows
     phone.loaded = true
-    phone.reachable = phone.answered = true
+    const round = mirrorSource?.solo && mirrorSource.round !== previousRound ? mirrorSource.round : null
+    const roundError = round?.error ?? ''
+    phone.reachable = phone.answered = !roundError
     phone.noLibrary = false
     phone.noLibraryWhy = null
     phone.signIn = false
     phone.tooOld = false
     phone.error = ''
-    phone.synced = Date.now()
+    if (!mirrorSource?.solo || round?.ok) phone.synced = Date.now()
     await Promise.all([kv.set('rows', rows), kv.set('cats', cats), kv.set('synced', phone.synced)])
     const finishTrim = beginLanguageWork()
     void trimItems(phone.favIds).catch(() => {}).finally(finishTrim)
     const finishTints = beginLanguageWork()
     void source.tints().then(async t => { phone.tints = t; await kv.set('tints', t) }).catch(() => { /* the map colours are optional */ }).finally(finishTints)
     fillLinks(); runPictures()
-    return ''
+    return roundError
   } catch (e) {
     if (e instanceof CloudCancelled) return e.message
+    if (['queued', 'retry'].includes((e as { code?: string })?.code ?? '')) {
+      phone.loaded = true
+      return (e as Error).message
+    }
     if (e instanceof SyncPaused || (mirrorSource && syncPaused())) { phone.loaded = true; return syncPauseReason(phoneWords) }
     const msg = syncProblem(e)
     if (e instanceof PhoneTooOld) { phone.answered = phone.loaded = true; if (!phone.rows.length) phone.error = msg; return msg }
@@ -543,7 +557,7 @@ export async function refresh(step?: (key: SyncKey, note?: string) => void): Pro
 // says when it last did.
 export type SyncKey = 'send' | 'read' | 'lib'
 export interface SyncStep { key: SyncKey; label: string; state: 'wait' | 'run' | 'ok' | 'err'; note: string }
-export interface SyncRun { steps: SyncStep[]; end: '' | 'done' | 'error'; msg: string }
+export interface SyncRun { steps: SyncStep[]; end: '' | 'done' | 'waiting' | 'error'; msg: string }
 
 let syncT = 0
 const syncEdit = (f: (s: SyncRun) => SyncRun) => { if (phone.sync) phone.sync = f(phone.sync) }
@@ -594,7 +608,7 @@ export async function syncNow(immediate = false) {
     if (isApp && !paired) why = t('shell.sync.setupFirst')
     else if (!navigator.onLine) why = t('shell.sync.offlineCopy')
     else {
-      if (!(await renewSignIn())) return
+      if (!(await renewSignIn())) { phone.sync = null; return }
       if (m) {
         stepAt('send')
         await m.changes.load()
@@ -608,17 +622,23 @@ export async function syncNow(immediate = false) {
           syncEdit(s => ({ ...s, steps: s.steps.map(x => (x.key === 'send' ? { ...x, state: 'err', note: t('shell.sync.keptForLater', { detail: unsent }) } : x)) }))
         }
       }
+      stepAt('read')
       why = cloudStopped() ? t('shell.sync.cloudStopped') : await refresh(stepAt)
     }
     const n = fmtNum(phone.rows.length, 'en')
+    const waiting = !!(mirrorSource && (syncPaused() || nativeSync.supported && ['queued', 'retry'].includes(nativeSync.state)))
     const done = t('shell.sync.upToDate', { items: n, where: m?.manifest?.published ? t('shell.sync.pcUploaded', { ago: fmtAgo(m.manifest.published) }) : solo ? t('shell.sync.onPhone') : '' })
     syncEdit(s => ({
-      steps: s.steps.map(x => (x.state === 'run' ? { ...x, state: why ? 'err' : 'ok' } : x.state === 'wait' && !why ? { ...x, state: 'ok' } : x)),
-      end: why || unsent ? 'error' : 'done',
-      msg: phone.noLibraryWhy ? t('shell.sync.noLibraryHelp', { title: phone.noLibraryWhy.title }) : why || (unsent ? t('shell.sync.readNotSent', { detail: unsent }) : done),
+      steps: s.steps.map(x => x.state === 'run' ? { ...x, state: why ? (waiting ? 'wait' : 'err') : 'ok' } : x.state === 'wait' && !why ? { ...x, state: 'ok' } : x),
+      end: why || unsent ? (waiting ? 'waiting' : 'error') : 'done',
+      msg: why && !waiting && phone.noLibraryWhy && why === phone.error ? t('shell.sync.noLibraryHelp', { title: phone.noLibraryWhy.title }) : why || (unsent ? t('shell.sync.readNotSent', { detail: unsent }) : done),
     }))
-    syncT = window.setTimeout(() => { phone.sync = null }, why || unsent ? 8000 : 2200)
-  } finally { finishLanguageWork() }
+  } catch (e) {
+    syncEdit(s => ({ ...s, steps: s.steps.map(x => x.state === 'run' ? { ...x, state: 'err' } : x), end: 'error', msg: syncProblem(e) }))
+  } finally {
+    if (phone.sync?.end) syncT = window.setTimeout(() => { phone.sync = null }, phone.sync.end === 'done' ? 2200 : 8000)
+    finishLanguageWork()
+  }
 }
 
 // after an items_changed event or a write: replace those rows, add new ones, drop the gone

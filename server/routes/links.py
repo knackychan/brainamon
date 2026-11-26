@@ -6,9 +6,17 @@ from fastapi import APIRouter, Body, HTTPException
 from fastapi.concurrency import run_in_threadpool
 
 from knowledge import inbox
-from library import linkinfo
+from library import linkinfo, web_article
 
 router = APIRouter()
+
+
+@router.post('/api/link/article')
+def article(data: dict = Body(...)):
+    try:
+        return web_article.read(data.get('url'))
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(400, str(exc))
 
 
 @router.post('/api/link/preview')

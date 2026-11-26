@@ -169,6 +169,49 @@ class Recovery(unittest.TestCase):
 
 
 class Install(test_server_app.AppRoutesTest):
+    def test_install_stops_active_sync_before_launching(self):
+        import threading
+        state = self.app.state
+        sync = state.sync
+        state.request_exit = mock.Mock()
+        started = threading.Event()
+        def publishing():
+            with sync._publishing:
+                started.set()
+                sync._stop.wait(5)
+        sync._thread = threading.Thread(target=publishing)
+        sync._vault_thread = threading.Thread(target=lambda: sync._vault_stop.wait(5))
+        workers = (sync._thread, sync._vault_thread)
+        for worker in workers:
+            worker.start()
+            self.addCleanup(worker.join, 6)
+        self.assertTrue(started.wait(2))
+        sync.st.update(vault_state='syncing', state='signing-in')
+        def launch_installer(path):
+            self.assertTrue(sync._closing)
+            self.assertFalse(sync._publishing.locked())
+            self.assertTrue(all(not worker.is_alive() for worker in workers))
+        with mock.patch.object(updater.app_paths, 'FROZEN', True), \
+                mock.patch.object(updater, 'launch', side_effect=launch_installer) as launch:
+            response = self.c.post('/api/app/update/install', headers=test_server_app.W, json={'name': 'x'})
+        self.assertEqual(response.status_code, 200, response.text)
+        launch.assert_called_once()
+        state.request_exit.assert_called_once()
+
+    def test_install_does_not_launch_when_sync_cannot_stop(self):
+        from library.drive_client import DriveError
+        state = self.app.state
+        state.request_exit = mock.Mock()
+        with mock.patch.object(updater.app_paths, 'FROZEN', True), \
+                mock.patch.object(state.sync, 'shutdown', side_effect=DriveError('Still stopping')), \
+                mock.patch.object(updater, 'launch') as launch:
+            response = self.c.post('/api/app/update/install', headers=test_server_app.W, json={'name': 'x'})
+        self.assertEqual(response.status_code, 409)
+        launch.assert_not_called()
+        state.request_exit.assert_not_called()
+        self.assertFalse(state.install_gate.closing)
+        self.assertFalse(state.sync._closing)
+
     def test_contributor_cannot_enable_download_or_install_official_updates(self):
         with mock.patch.object(updater.app_paths, 'CONTRIBUTOR', True), \
                 mock.patch.object(updater.app_paths, 'FROZEN', True), \

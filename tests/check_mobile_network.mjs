@@ -161,6 +161,8 @@ assert.equal((await switchWhileSaving()).status, 'reloaded')
 // Manual/forced vault rounds and PC status reads share the gate; reconnect waits for a prior round to end.
 const v = await setup(true)
 let rounds = 0, pcReads = 0
+let policyWrites = 0, optionWrites = 0
+const readingPhone = { tried: true, refreshing: false }
 Object.assign(v.browser, { setInterval, setTimeout })
 let finishRemove
 const vaultSource = { syncVault: async () => { rounds++; return { state: 'idle', summary: 'Done' } },
@@ -169,12 +171,12 @@ const vault = load('web/src/mobile/vault/auto.svelte.ts', {
   '../../lib/i18n/index.ts': { t }, '../../lib/i18n/format.ts': { fmtDate, fmtTime },
   '../settings-words': { phoneWords, nativeError },
   '../language-switch.ts': language,
-  '../sync/native.svelte': { nativeSyncPolicy: async () => {}, nativeSyncSupported: async () => false, readNativeStatus: async () => {}, nativeSync: {} },
+  '../sync/native.svelte': { nativeSyncPolicy: async () => { policyWrites++ }, nativeSyncSupported: async () => false, readNativeStatus: async () => {}, nativeSync: {} },
   '../obsidian': { setVaultName() {} },
   '../native': { isApp: true }, '../network.svelte': v.policy,
-  '../store': { kv: { get: async () => undefined, set: async () => {} } },
+  '../store': { kv: { get: async () => undefined, set: async () => {}, setRequired: async () => { optionWrites++ } } },
   '../../lib/progress': { progress: () => ({ pct: 0, left: '' }) },
-  '../state.svelte': { driveStatus: () => ({ ok: true }), phone: { tried: true }, solo: false,
+  '../state.svelte': { driveStatus: () => ({ ok: true }), phone: readingPhone, solo: false,
     source: vaultSource },
 }, { $state: x => x, window: v.browser, document: new EventTarget() })
 vault.vault.opts = { on: true, uri: 'vault://test', name: 'Test' }
@@ -205,6 +207,17 @@ vault.vault.busy = false // the UI can stop waiting while the file is still bein
 assert.equal((await attempt()).status, 'blocked')
 finishRound({ state: 'idle', summary: 'Done' })
 await round
+assert.equal((await attempt()).status, 'reloaded')
+readingPhone.refreshing = true
+vaultSource.syncVault = () => { throw Error('Stopped queued round ran') }
+const queuedVault = vault.runVault(true)
+assert.equal(vault.vault.queued, true)
+await vault.setVaultOn(false)
+await queuedVault
+assert.equal(vault.vault.queued, false)
+assert.equal(vault.vault.opts.on, false)
+assert.equal(policyWrites, 1)
+assert.equal(optionWrites, 1)
 assert.equal((await attempt()).status, 'reloaded')
 
 // Offline saving and auto-keep can write outside their narrow video progress indicator.

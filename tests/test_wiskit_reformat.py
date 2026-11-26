@@ -53,11 +53,8 @@ class ProposeReformatTest(unittest.TestCase):
         self.assertEqual(names, ['read_note', 'propose_reformat'])
         self.assertNotIn('propose_reformat', [t['name'] for t in librarian.TOOLS])
         self.assertNotIn('read_note', [t['name'] for t in librarian.TOOLS])
-        lib = librarian.Librarian.__new__(librarian.Librarian)
-        lib.should_stop = None
-        lib.deadline = None
-        lib.budget = None
-        lib._propose_fn = lambda f, i='': f'queued {f}' + (f' ({i})' if i else '')
+        lib = librarian.Librarian(None, None, [], None,
+                                  propose_fn=lambda f, i='': f'queued {f}' + (f' ({i})' if i else ''))
         self.assertEqual(lib.run_tool('propose_reformat', {'file': 'a.md'}), 'queued a.md')
         self.assertEqual(lib.run_tool('propose_reformat', {'file': 'a.md', 'instruction': ' make  a checklist '}),
                          'queued a.md (make a checklist)')

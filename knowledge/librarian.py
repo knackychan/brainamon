@@ -1,5 +1,5 @@
 """
-librarian.py - shared knowledge tools for the Ask chat's native modes (Qt-free, no network).
+librarian.py - shared knowledge tools for the Ask chat's native modes (Qt-free).
 
 The chat model answers by calling tools that walk the library's knowledge layers,
 broad to specific:
@@ -23,9 +23,11 @@ from urllib.parse import urlparse
 
 from core import note_format
 from core.db import fts_terms
+from core.urls import http_url
 from knowledge import knowledge
 from knowledge import prompt_files
-from library import search
+from library import linkinfo, search
+from library.public_http import SecurityRefusal
 
 PROFILE_FILE = 'about-me.md'
 
@@ -46,6 +48,7 @@ _PROFILE_MAX = _L['profile_max']
 TOOLS = PROMPTS['tools']
 # Desktop-only tools (they write a proposal through the app's job queue); the phone's port never lists them.
 PROPOSE_TOOLS = PROMPTS['desktop_tools']
+WEB_TOOLS = PROMPTS['web_tools']
 CATEGORY_TOOLS = PROMPTS['category_tools']
 # Canvas tool schemas are shared with the phone; available assets determine their results.
 CANVAS_TOOLS = PROMPTS['canvas_tools']
@@ -142,6 +145,8 @@ def describe_call(name, args):
         return f'Searching your notes: "{q}"'
     if name == 'find_resources':
         return f'Looking for websites and tools: "{q}"'
+    if name == 'fetch_web_page':
+        return 'Reading the saved webpage'
     if name == 'related_items':
         return f"Finding items related to [id {args.get('id')}]"
     if name == 'propose_reformat':
@@ -339,7 +344,7 @@ class Librarian:
     """
 
     def __init__(self, db, item_index, aux, embed_fn, propose_fn=None, category_fn=None, category_batch_fn=None,
-                 canvas_fn=None, *, budget=None, should_stop=None, deadline=None):
+                 canvas_fn=None, *, budget=None, should_stop=None, deadline=None, web=False):
         import numpy as np
         self.db = db
         self.item_index = item_index
@@ -348,6 +353,7 @@ class Librarian:
         self._category_fn = category_fn  # ids, category -> result text; requests approval (no write)
         self._category_batch_fn = category_batch_fn
         self._canvas_fn = canvas_fn    # proposal dict -> result text; requests approval (no write)
+        self._web = web
         self._qvec_cache = {}
         self.consulted = []           # item ids returned by tools, in order
         self.budget = budget
@@ -380,7 +386,8 @@ class Librarian:
     def run_tool(self, name, args):
         """Run one tool call; always returns text (errors become 'Error: ...')."""
         self.check_stop()
-        allowed = {t['name'] for t in TOOLS + PROPOSE_TOOLS + CATEGORY_TOOLS + CANVAS_TOOLS}
+        allowed = {t['name'] for t in TOOLS + PROPOSE_TOOLS + CATEGORY_TOOLS + CANVAS_TOOLS
+                   + (WEB_TOOLS if self._web else [])}
         fn = getattr(self, 'tool_' + str(name), None) if name in allowed else None
         if fn is None:
             return f'Error: unknown tool {name!r}.'
@@ -470,7 +477,10 @@ class Librarian:
             # These IDs come from our formatted result, never model-supplied claims.
             ids = {int(i) for i in re.findall(r'^\[id (\d+)\]', text, re.M)}
             self.admitted.update(ids)
-            self.delivered.update(int(i) for i in re.findall(r'\[id (\d+)\]', text))
+            if name == 'fetch_web_page':
+                self.delivered.update(ids)
+            else:
+                self.delivered.update(int(i) for i in re.findall(r'\[id (\d+)\]', text))
             self.consulted.extend(ids)
             if name == 'read_items':
                 self.evidence.update(ids)
@@ -621,6 +631,32 @@ class Librarian:
         head = (f'Results{label} {offset + 1}-{offset + len(page)}, ranked by relevance '
                 f'(later pages are less relevant):')
         return head + '\n' + '\n'.join(self._lines(page))
+
+    def tool_fetch_web_page(self, item_id):
+        if type(item_id) is not int or not 0 < item_id < 2**63:
+            return 'Error: expected a saved item ID.'
+        ids = self.admit_ids([item_id])
+        if not ids:
+            return 'Error: research item budget exhausted.'
+        rows = self.db.get_items_by_ids(ids)
+        url = rows[0].get('url') if rows else ''
+        if not http_url(url):
+            return 'Error: saved item has no valid webpage URL.'
+        header = f'[id {item_id}] {url}\nWebpage excerpt: '
+        remaining = self.room() - len(header)
+        if remaining < 100:
+            return 'Error: research context budget exhausted.'
+        try:
+            page = linkinfo.page_text(url)
+        except SecurityRefusal:
+            return 'Error: webpage destination is not public.'
+        if not self.can_research():
+            return 'Error: research deadline exhausted.'
+        if not page:
+            return 'Error: the webpage returned no readable text.'
+        if len(page) > remaining:
+            page = page[:remaining - 1].rstrip() + '…'
+        return header + page
 
     def tool_read_items(self, ids, query=''):
         ids = self.admit_ids([int(i) for i in (ids or [])], self.budget['read_max_ids'] if self.budget else _READ_MAX_IDS)

@@ -8,6 +8,7 @@
   // (site logins, the scraper watch folder). Application: App (projects/desktop-app), License.
   // Keys, models, the local server and the watch folder wait for Save, and the footer names the sections
   // with edits not saved yet; everything else applies at once. Find a setting searches SECTIONS.
+  import type { Snippet } from 'svelte'
   import { onMount, setContext, tick, untrack } from 'svelte'
   import { api } from '../lib/api'
   import type { CloudSnapshot, CloudView, RecoveryView, Sizes } from '../lib/backup'
@@ -27,6 +28,7 @@
   import LicenseSettings from '../components/LicenseSettings.svelte'
   import BackupPhonesPage from './BackupPhonesPage.svelte'
   import BackupTaskPanel from '../components/BackupTaskPanel.svelte'
+  import SettingsBackupHero from '../components/SettingsBackupHero.svelte'
   import { openRecover } from '../lib/recover'
   import ObsidianSettings from '../components/ObsidianSettings.svelte'
   import type { ModelView, ModelChoice, SetupView, ToolsView, InstallView, BrowserRuntime } from '../lib/setup'
@@ -34,7 +36,7 @@
   import { toolsReady } from '../lib/onboarding'
   import { backupState, type ActId, type BackupState, type Line } from '../lib/backup-state'
   import { videoLine, browserLine, vaultLine as sectionVaultLine, mapStatusLine } from '../lib/settings-lines'
-  import type { SettingsTab } from '../lib/io-commands.svelte'
+  import { TABS, SECTIONS, ICONS, resolveSettings, type Page, type Sec, type TabDef, type SettingsTab } from '../lib/settings-navigation'
   import Button, { QUIET_PRIMARY } from '../components/ui/Button.svelte'
   import Hint from '../components/ui/Hint.svelte'
   import Label from '../components/ui/Label.svelte'
@@ -51,21 +53,21 @@
   import ToggleRow from '../components/ui/ToggleRow.svelte'
 
   let { close, tab = 'overview', section = '', navigation = 0 }: { close: () => void; tab?: SettingsTab; section?: string; navigation?: number } = $props()
-  type Page = 'overview' | 'general' | 'ai' | 'imports' | 'obsidian' | 'backup'
   let cur = $state<Page>('overview')
   let visited = $state<Partial<Record<Page, boolean>>>({ overview: true })
   let navigated = -1
   let pendingSection = ''
-  let sectionSerial = 0
-  let sectionRequest = $state({ id: '', serial: 0 })
   let cancelRequest = $state({ serial: 0 })
   let navigationBlocked = $state('')
   function focusSection() {
     void tick().then(() => requestAnimationFrame(() => {
       const fallback = ({ 'set-s-sync-task': 'set-s-sync-status', 'set-s-obsidian-more': 'set-s-obsidian-vault',
         'set-s-sync-account-more': 'set-s-sync-account', 'set-s-sync-backup-more': 'set-s-sync-uploads',
-        'set-s-sync-recovery-more': 'set-s-sync-recovery', 'set-s-sync-phones-more': 'set-s-sync-pair' } as Record<string, string>)[pendingSection] || ''
-      const el = pendingSection && (document.getElementById(pendingSection) || (fallback ? document.getElementById(fallback) : null))
+        'set-s-sync-recovery-more': 'set-s-sync-recovery', 'set-s-sync-phones-more': 'set-s-sync-pair',
+        'set-s-cc-wiskit': 'set-s-cc-program', 'set-s-cc-approvals': 'set-s-cc-program',
+        'a-warm': 'a-tray', 'a-notice': 'a-tray' } as Record<string, string>)[pendingSection] || ''
+      const target = pendingSection && document.getElementById(pendingSection)
+      const el = target && !target.matches(':disabled') ? target : fallback ? document.getElementById(fallback) : null
       if (!el || !body?.contains(el) || el.closest('[hidden]')) return
       pendingSection = ''
       if (el instanceof HTMLDetailsElement) el.open = true
@@ -82,19 +84,11 @@
     const targetTab = tab, targetSection = section, request = navigation
     untrack(() => {
       if (navigated === request) return
-      const defaults: Partial<Record<SettingsTab, string>> = {
-        keys: 'set-s-keys-main', models: 'set-s-models-wiskit', local: 'set-s-local',
-        'claude-code': 'set-s-cc-program', tools: 'set-s-tools-video', downloads: 'set-s-dl-logins',
-        sync: 'set-s-sync-account', app: 'set-s-app-folder', license: 'set-s-license',
-      }
-      const target = targetSection || defaults[targetTab] || ''
+      const { page, target } = resolveSettings(targetTab, targetSection)
       if (backupForm && target) { navigationBlocked = 'Finish or cancel the open backup form before navigating.'; return }
-      // the Phone sync tab joined Backup & recovery as one page (Backup & phones)
-      const page = SECTIONS.find(s => s.id === target)?.tab ?? (targetTab === 'phone' ? 'backup' : TABS.some(t => t.id === targetTab) ? targetTab as Page : 'overview')
       if (!selectTab(page)) return
       navigated = request
       pendingSection = target
-      sectionRequest = { id: target, serial: ++sectionSerial }
       focusSection()
     })
   })
@@ -110,21 +104,9 @@
   let ccError = $state('')
   let ccErrorAt = $state<'test' | 'set'>('test')      // shown under Test, or under the switches
   // the tabs in the tour's order of concepts; `apply` says when an edit takes effect
-  interface TabDef { id: Page; label: string; group: string; help: string }
-  const TABS: TabDef[] = [
-    { id: 'overview', label: 'Overview', group: 'Your app', help: 'Everything here is optional.' },
-    { id: 'general', label: 'General', group: 'Your app', help: 'How Brainamon starts, updates and is licensed.' },
-    { id: 'ai', label: 'Wiskit & AI', group: 'Your app', help: 'One OpenAI key turns on Wiskit, search by meaning and voice transcription.' },
-    { id: 'imports', label: 'Imports & downloads', group: 'Your library', help: 'Tools for downloading videos and importing saved posts. Links and notes need none.' },
-    { id: 'obsidian', label: 'Obsidian & map', group: 'Your library', help: 'A vault Brainamon writes for you, and the topic map Wiskit uses.' },
-    { id: 'backup', label: 'Backup & phones', group: 'Backup & devices', help: 'An encrypted copy of your library in your Google Drive, and the phones that read it.' },
-  ]
   const GROUPS = $derived([...new Set(TABS.map(t => t.group))])
   const current = $derived(TABS.find(t => t.id === cur) ?? TABS[0])
   let body: HTMLDivElement | undefined = $state()
-  // One primary per state (master rule 1): the footer's Done steps back while the visible tab shows a primary.
-  let bodyPrimary = $state(false)
-  function syncPrimary() { bodyPrimary = !!body?.querySelector('#set-panel > div:not([hidden]) .wkey.pri:not(:disabled)') }
   function selectTab(id: Page): boolean {
     if (backupForm && id !== cur) { navigationBlocked = 'Finish or cancel the open backup form before changing sections.'; return false }
     navigationBlocked = ''
@@ -132,7 +114,6 @@
     cur = id
     visited[id] = true
     body?.scrollTo(0, 0)
-    void tick().then(syncPrimary)
     if (id === 'ai') void loadAudioTools()
     return true
   }
@@ -142,47 +123,6 @@
   let overviewTaskFocused = false
 
   // ── Find a setting: every section, with the words someone might type for what is in it ──
-  interface Sec { tab: Page; id: string; title: string; words: string }
-  const SECTIONS: Sec[] = [
-    { tab: 'ai', id: 'set-s-models-wiskit', title: 'Wiskit', words: 'wiskit model provider anthropic claude openai gpt freellmapi turn on describe sort summaries video analysis' },
-    { tab: 'ai', id: 'set-s-model-refresh', title: 'Refresh model lists', words: 'refresh model lists providers reload' },
-    { tab: 'ai', id: 'set-s-models-search', title: 'Search', words: 'search embeddings meaning semantic index provider' },
-    { tab: 'ai', id: 'set-s-keys-main', title: 'API keys', words: 'api key anthropic claude openai gpt get a key paste remove replace' },
-    { tab: 'ai', id: 'set-s-ai-advanced', title: 'Other ways to use AI', words: 'advanced alternatives local freellmapi' },
-    { tab: 'ai', id: 'set-s-keys-free', title: 'FreeLLMAPI', words: 'freellmapi free pool docker server address url api key' },
-    { tab: 'ai', id: 'set-s-local', title: 'Local server', words: 'ollama lm studio local server address url api key model offline' },
-    { tab: 'ai', id: 'set-s-cc-program', title: 'Claude Code program', words: 'claude code cli program path test login' },
-    { tab: 'ai', id: 'set-s-cc-wiskit', title: 'Wiskit mode', words: 'use in wiskit claude code model' },
-    { tab: 'ai', id: 'set-s-cc-approvals', title: 'Approvals', words: 'run requests without asking approve approval mcp tools' },
-    { tab: 'backup', id: 'set-s-sync-status', title: 'Backup status', words: 'backup status progress overview safe' },
-    { tab: 'backup', id: 'set-s-sync-task', title: 'Task', words: 'task queue progress saved work' },
-    { tab: 'backup', id: 'set-s-sync-account', title: 'Google account', words: 'google drive account sign in again connect disconnect switch account change account storage back up' },
-    { tab: 'backup', id: 'set-s-sync-account-more', title: 'Switch account or disconnect', words: 'google drive switch account disconnect change account' },
-    { tab: 'backup', id: 'set-s-sync-uploads', title: 'Backup', words: 'backup upload status files videos canvases favourites pause resume reset turn on turn off' },
-    { tab: 'backup', id: 'set-s-sync-backup-more', title: 'Reset backup', words: 'reset erase backup' },
-    { tab: 'backup', id: 'set-s-sync-recovery', title: 'Recovery', words: 'recovery passphrase recovery file kit restore recover a library backup lost stolen formatted replacement pc keep this folder missing key wrong key lost key same folder' },
-    { tab: 'backup', id: 'set-s-sync-recovery-more', title: 'Change passphrase or save another copy', words: 'change passphrase another copy forgot passphrase recovery file' },
-    { tab: 'obsidian', id: 'set-s-sync-vault', title: 'Vault sync with phone', words: 'obsidian vault notes sync phone conflicts deletions folder drop' },
-    { tab: 'backup', id: 'set-s-sync-pair', title: 'Phones', words: 'phones add a phone pair qr code encryption key phone page remove all phones unpair lost stolen new key rotate license phone sync' },
-    { tab: 'backup', id: 'set-s-sync-phones-more', title: 'Remove all phones or phone page address', words: 'remove all phones unpair phone page address' },
-    { tab: 'imports', id: 'set-s-tools-video', title: 'Video tools', words: 'ffmpeg ffprobe yt-dlp deno youtube ejs install winget video download analysis tools folder' },
-    { tab: 'imports', id: 'set-s-tools-more', title: 'Tool folders', words: 'tools folder path install by hand manual' },
-    { tab: 'imports', id: 'set-s-tools-browser', title: 'Browser tools', words: 'browser tools playwright python scrapers saved posts facebook instagram reddit import' },
-    { tab: 'imports', id: 'set-s-browser-more', title: 'Remove browser tools', words: 'remove browser tools environment python folder install' },
-    { tab: 'obsidian', id: 'set-s-obsidian-vault', title: 'Obsidian vault', words: 'obsidian vault create new vault existing vault knowledge graph open in obsidian move fredorama adopted reset reclaim take over pictures' },
-    { tab: 'obsidian', id: 'set-s-obsidian-more', title: 'Change vault', words: 'vault copy path change folder adopted pages' },
-    { tab: 'obsidian', id: 'set-s-obsidian-map', title: 'Knowledge map', words: 'knowledge map topics refresh map rebuild stale summaries index coverage wiskit' },
-    { tab: 'imports', id: 'set-s-dl-logins', title: 'Site logins', words: 'site logins cookies cookies.txt sign in private posts facebook instagram reddit youtube forget test link' },
-    { tab: 'imports', id: 'set-s-dl-watch', title: 'Scraper imports', words: 'watch folder scraper csv downloads import' },
-    { tab: 'general', id: 'set-s-app-folder', title: 'Library folder', words: 'version library folder data folder location move restart' },
-    { tab: 'general', id: 'set-s-app-startup', title: 'Startup', words: 'start with windows startup wiskit desktop widget tray minimize reopen notice' },
-    { tab: 'general', id: 'set-s-app-notify', title: 'Notifications', words: 'windows notifications toasts test alerts' },
-    { tab: 'general', id: 'set-s-app-updates', title: 'Updates', words: 'updates update download install automatic' },
-    { tab: 'general', id: 'set-s-app-about', title: 'About', words: 'about version privacy legal software license eula notices support contact' },
-    { tab: 'general', id: 'set-s-app-diagnostics', title: 'Export diagnostics', words: 'diagnostics support logs zip export' },
-    { tab: 'general', id: 'set-s-app-quit', title: 'Quit completely', words: 'quit stop exit background server' },
-    { tab: 'general', id: 'set-s-license', title: 'Support & older receipts', words: 'support donate free license key activate remove replace sync gumroad receipt ko-fi' },
-  ]
   let find = $state('')
   const found = $derived.by(() => {
     const q = find.trim().toLowerCase()
@@ -191,7 +131,6 @@
     const hits: { s: Sec; t: TabDef; rank: number }[] = []
     for (const s of SECTIONS) {
       if (s.id === 'set-s-sync-task' && !hasBackupTask()) continue
-      if (s.id.startsWith('set-s-cc-') && !cc?.available) continue
       const t = TABS.find(x => x.id === s.tab)
       if (!t) continue
       const hay = `${s.title} ${t.label} ${t.group} ${s.words}`.toLowerCase()
@@ -205,17 +144,16 @@
     if (backupForm) { navigationBlocked = 'Finish or cancel the open backup form before navigating.'; return }
     if (!selectTab(s.tab)) return
     find = ''
-    pendingSection = s.id
-    sectionRequest = { id: s.id, serial: ++sectionSerial }
+    pendingSection = s.id === 'set-s-local' ? 'l-url' : s.id
     focusSection()
   }
   const jumpTo = (id: string) => {
     const s = SECTIONS.find(x => x.id === id)
     if (s) jump(s)
-    else if (id === 'set-s-sync-task' && selectTab('backup')) { pendingSection = id; sectionRequest = { id, serial: ++sectionSerial }; focusSection() }
   }
   function findKey(e: KeyboardEvent) {
-    if (e.key === 'Enter' && found.length) { e.preventDefault(); jump(found[0].s) }
+    if (e.key === 'ArrowDown' && found.length) { e.preventDefault(); document.querySelector<HTMLButtonElement>('.set-found .set-hit')?.focus() }
+    else if (e.key === 'Enter' && found.length) { e.preventDefault(); jump(found[0].s) }
     else if (e.key === 'Escape' && find) { e.preventDefault(); e.stopPropagation(); find = '' }     // Escape again closes the window
   }
 
@@ -328,9 +266,11 @@
 
   interface AppView { version: string; frozen: boolean; automatic_updates: boolean; data_dir: string; data_dir_next: string; autostart: boolean; widget: boolean; tray: boolean; warm: boolean; notice: boolean; toasts: Toasts; can_quit: boolean }
   interface Toasts { on: boolean; jobs: boolean; approval: boolean; claude: boolean; capture: boolean }
-  const TOAST_KINDS: [keyof Omit<Toasts, 'on'>, string][] = [
-    ['jobs', 'A job finishes or fails'], ['approval', 'Claude Code is waiting for your OK'],
-    ['claude', 'Claude Code did something'], ['capture', 'Something arrives through Wiskit or the scraper'],
+  const TOAST_KINDS: [keyof Omit<Toasts, 'on'>, string, string][] = [
+    ['jobs', 'Jobs', 'When a job finishes or fails.'],
+    ['approval', 'Approval requests', 'When Claude Code needs your decision.'],
+    ['claude', 'Claude Code activity', 'When Claude Code takes an action.'],
+    ['capture', 'New captures', 'When Wiskit or a scraper adds something.'],
   ]
   let appv = $state<AppView | null>(null)
   let appBusy = $state(false)
@@ -343,15 +283,8 @@
   let testLine = $state('')
   let testFailed = $state(false)
   let changingFolder = $state(false)                  // Library folder: Use another folder… opened the field
-  let logins = $state<number | null>(null)             // saved site logins, from SiteSessions' oncount
   let addingLogin = $state(false)                      // SiteSessions' add flow is open: it leads Imports
 
-  // Overview: the Obsidian vault and whether a phone has synced, from the setup view; tools from the install checks
-  type SetupFacts = Omit<SetupView, 'tools' | 'tool_status' | 'tool_install'>
-  let setupv = $state<SetupFacts | null>(null)
-  function loadSetup() {
-    api.get<SetupFacts>('/api/app/setup?include_tools=false').then(s => { setupv = s }).catch(() => {})
-  }
   let sectionOwned = $state({ video: false, browser: false, obsidian: false })
   let videoTools = $state<ToolsView | null>(null), videoInstall = $state<InstallView | null>(null)
   let browserRuntime = $state<BrowserRuntime | null>(null), obsidianView = $state<ObsidianView | null>(null)
@@ -518,17 +451,14 @@
 
   // ── Cloud: Google Drive. The Backup & phones page (BackupPhonesPage.svelte) shows and drives it; this window keeps the status
   // for it, for the Obsidian tab's vault sync and for the Overview, and the recovery facts the Overview needs. ──
-  let recoveryConfigured = $state(false)
-  let recoveryReady = $state(false)
-  let recoveryRestored = $state(false)
   let rec = $state<RecoveryView | null>(null), recError = $state(''), recPending = $state(true)
   let recRequest = 0, recoveryCloudKey = ''
   async function loadRecoveryStatus() {
     const request = ++recRequest
-    rec = null; recError = ''; recPending = true; recoveryReady = false
+    rec = null; recError = ''; recPending = true
     try {
       const r = await api.get<RecoveryView>('/api/cloud/recovery')
-      if (request === recRequest) { rec = r; recoveryConfigured = r.configured; recoveryRestored = r.restored; onb.recovery = r.enrolled; recoveryReady = true }
+      if (request === recRequest) { rec = r; onb.recovery = r.enrolled }
     } catch (e) { if (request === recRequest) recError = (e as Error).message || 'Unknown error.' }
     finally { if (request === recRequest) recPending = false }
   }
@@ -564,7 +494,12 @@
     if (pendingAction) { const id = pendingAction; pendingAction = null; actionRequest = { id, serial: ++actionSerial } }
   }
   function backupAction(id: ActId) {
-    if (!selectTab('backup')) return
+    if ((id === 'pause' || id === 'resume' || id === 'keep-going') && cur === 'overview') {
+      if (cloudBusy) return
+      void cloudDo(id === 'pause' ? '/api/cloud/pause' : '/api/cloud/resume', undefined, { state: id === 'pause' ? 'stopping' : 'starting', error: '' }, 'backup')
+      return
+    }
+    if (!selectTab(id === 'add-phone' ? 'phones' : 'backup')) return
     pendingAction = id
     if (backupChild && cloud) { pendingAction = null; actionRequest = { id, serial: ++actionSerial } }
   }
@@ -584,28 +519,10 @@
     const claude: Line = ccError || (ccTest && !ccTest.ok) ? { kind: 'failed', tone: 'next', text: ccError || ccState.line } : ccBusy || ccTesting ? { kind: 'working', tone: 'busy', text: 'Checking Claude Code…' } : { kind: 'done', tone: 'done', text: ccState.line }
     return winner([{ line: ai, id: 'set-s-models-wiskit' }, ...(cc?.available ? [{ line: claude, id: 'set-s-cc-program' }] : [])])
   })
-  interface NextStep { line: string; key?: string; run?: () => void }
-  const nextStep = $derived.by((): NextStep | null => {
-    if (['failed', 'paused'].includes(backupView.kind)) {
-      if (backupView.task?.primary) return { line: 'Continue the saved task above.' }
-      if (backupView.hero.primary) { const a = backupView.hero.primary; return { line: backupView.hero.text, key: a.label, run: () => backupAction(a.id) } }
-      return { line: backupView.hero.text, key: 'Open backup status', run: () => jumpTo('set-s-sync-task') }
-    }
-    for (const choice of [{ line: updatesStatus, id: 'set-s-app-updates' }, aiChoice, importsChoice, obsidianChoice]) {
-      if (choice.line.kind === 'failed' || choice.line.kind === 'paused') return { line: choice.line.text, key: 'Open settings', run: () => jumpTo(choice.id) }
-    }
-    if (v && !wiskitOn) return { line: 'Add an AI key so Wiskit can answer, describe and summarize.', key: 'Turn on Wiskit', run: () => openWiskitKey(v?.models.jarvis.provider) }
-    if (videoStatus.kind === 'empty') return { line: 'Set up the video tools for downloads, analysis and transcription.', key: 'Set up video tools…', run: () => jumpTo('set-s-tools-video') }
-    if (cloud && !cloud.signed_in && cloud.configured) return { line: 'Back up your library to your own Google Drive, encrypted.', key: 'Back up to Google Drive…', run: () => jumpTo('set-s-sync-account') }
-    if (cloud?.signed_in && !cloud.on && recoveryReady && !recoveryRestored) return { line: 'Turn on backup so each change backs up to Google Drive.', key: 'Turn on backup…', run: () => jumpTo('set-s-sync-uploads') }
-    if (cloud?.on && recoveryReady && !onb.recovery && !recoveryRestored) return { line: 'Create a recovery passphrase to get this library back if the PC is lost.', key: 'Create recovery passphrase…', run: () => jumpTo('set-s-sync-recovery') }
-    if (cloud?.licensed && cloud.signed_in && setupv && !setupv.phone_seen) return { line: 'Add your phone to read your library anywhere.', key: 'Add a phone…', run: () => jumpTo('set-s-sync-pair') }
-    return null
-  })
   function navNote(id: Page): string {
     if (dirty.includes(id)) return 'Not saved yet'
-    if (id === 'overview') return ''
-    const kind = id === 'general' ? updatesStatus.kind : id === 'ai' ? aiChoice.line.kind : id === 'imports' ? importsChoice.line.kind : id === 'obsidian' ? obsidianChoice.line.kind : backupView.kind
+    if (id === 'overview' || id === 'desktop' || id === 'library') return ''
+    const kind = id === 'about' ? updatesStatus.kind : id === 'ai' ? aiChoice.line.kind : id === 'imports' ? importsChoice.line.kind : id === 'obsidian' ? obsidianChoice.line.kind : id === 'phones' ? backupView.rows.phones.kind : backupView.kind
     return kind === 'failed' ? 'Needs you' : kind === 'paused' ? 'Paused' : kind === 'working' ? 'Working' : ''
   }
   let cloudErr = $state<{ where: string; msg: string } | null>(null)
@@ -706,9 +623,8 @@
   onMount(() => {
     const window = wins.find(w => w.id === 'settings')
     if (window) window.beforeClose = beforeClose
-    const observer = new MutationObserver(() => { syncPrimary(); if (pendingSection) focusSection() })
+    const observer = new MutationObserver(() => { if (pendingSection) focusSection() })
     if (body) observer.observe(body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'class', 'disabled'] })
-    syncPrimary()
     loadApp()
     loadSettings()
     loadRecoveryStatus()
@@ -721,7 +637,6 @@
     }, 2000)
     api.get<Sizes>('/api/cloud/sizes').then(z => { sizes = z }).catch(() => {})
     loadCc()
-    loadSetup()
     refreshSections()
     const offs = [
       on('hello', () => { loadCloud(true); loadUpdate(); latestMap = null; refreshSections(true) }),
@@ -731,7 +646,7 @@
         cloudSnap = d
         if (cloud) { cloud = { ...cloud, ...d }; freshCloud = false }
       }),
-      on('settings_changed', () => { refreshView(); if (visited.ai) void loadAudioTools(); loadSetup(); refreshSections() }),
+      on('settings_changed', () => { refreshView(); if (visited.ai) void loadAudioTools(); refreshSections() }),
       on('map', (d: MapStatus) => {
         if (sectionOwned.obsidian) return
         if (!latestMap || (d.seq ?? 0) >= (latestMap.seq ?? 0)) latestMap = d
@@ -796,10 +711,10 @@
   }
   const fromSetup = $derived(wins.some(w => w.id === 'setup' || w.id === 'welcome'))
   function backToSetup() {
-    if (!dirty.length) close()
+    if (backupForm) { navigationBlocked = 'Finish or cancel the open backup form before changing sections.'; return }
     const setup = wins.find(w => w.id === 'setup' || w.id === 'welcome')
-    if (setup) { wins.splice(wins.indexOf(setup), 1); wins.push(setup) }
-    else runCmd('setup')
+    if (!dirty.length) close()
+    if (setup && topWin()?.n !== setup.n) { wins.splice(wins.indexOf(setup), 1); wins.push(setup) }
     void tick().then(() => requestAnimationFrame(() => document.getElementById('setup-stage')?.focus()))
   }
   // Settings > AI models > Refresh model lists (projects/model-lists/PLAN.md): only the lists change,
@@ -836,14 +751,14 @@
   function escKey(e: KeyboardEvent) {
     if (topWin()?.id !== 'settings') return
     if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) {
-      const field = document.getElementById(window.innerWidth <= 600 ? 'set-find-m' : 'set-find')
+      const field = document.getElementById(window.innerWidth <= 760 ? 'set-find-m' : 'set-find')
       if (field) { e.preventDefault(); field.focus() }
       return
     }
     if (e.key !== 'Escape') return
-    if (find && (e.target as HTMLElement | null)?.closest?.('.set-find, .set-picker')) return
+    if (find) { e.preventDefault(); e.stopPropagation(); find = ''; return }
     const stop = () => { e.preventDefault(); e.stopPropagation() }
-    if (cur === 'backup' && backupForm) { stop(); cancelRequest = { serial: cancelRequest.serial + 1 }; return }
+    if ((cur === 'backup' || cur === 'phones') && backupForm) { stop(); cancelRequest = { serial: cancelRequest.serial + 1 }; return }
     const replacement = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-key-replacement]')?.dataset.keyReplacement
     if (replacement && replacing[replacement]) { stop(); cancelKeyReplacement(replacement); return }
     if (!dirty.length) return
@@ -868,7 +783,12 @@
 {#snippet results(id: string)}
   <ul class="set-found" id={id} aria-label="Matching settings">
     {#each found as f (f.s.id)}
-      <li><button class="set-tab set-hit" type="button" onclick={() => jump(f.s)}>{f.s.title}<small>{f.t.label}</small></button></li>
+      <li><button class="set-tab set-hit" type="button" onclick={() => jump(f.s)} onkeydown={e => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+        const buttons = [...e.currentTarget.closest('ul')!.querySelectorAll<HTMLButtonElement>('button')]
+        const index = buttons.indexOf(e.currentTarget)
+        e.preventDefault(); buttons[(index + (e.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length].focus()
+      }}>{f.s.title}<small>{f.t.label}</small></button></li>
     {:else}
       <li><Hint>No setting matches. Try a word such as key, phone or update.</Hint></li>
     {/each}
@@ -876,34 +796,69 @@
   <p class="sr" role="status">{found.length ? `${found.length} matching ${found.length === 1 ? 'section' : 'sections'}` : 'No setting matches'}</p>
 {/snippet}
 
+{#snippet importGroups(video: Snippet, browser: Snippet, videoAdvanced: Snippet, browserAdvanced: Snippet)}
+  <section aria-labelledby="set-import-tools">
+    <h3 class="set-section-title" id="set-import-tools">Import tools</h3>
+    <div class="set-tool-rows">
+      {@render video()}
+      <div class="set-anchor" id="set-s-tools-browser" tabindex="-1">{@render browser()}</div>
+    </div>
+  </section>
+  <div class="set-calm">
+      <h3 class="set-section-title">Sources</h3>
+      <SiteSessions titleId="set-s-dl-logins" onadding={on => { addingLogin = on }} />
+      {#if v && (dl.yt_dlp_cookies || dl.instagram_cookies)}
+        <Hint>This library still points at cookie files from an earlier version. Save a protected copy above, or press Forget saved access to stop using them. The files themselves are not deleted.</Hint>
+      {/if}
+      {#if v}
+        <GroupBox aria-label="Scraper imports">
+          <Label for="d-sc" id="set-s-dl-watch" tabindex={-1}>Watch folder{#if !same(dl.scrape_watch_dir, v.downloads.scrape_watch_dir)}<small class="set-draft">Unsaved</small>{/if}<Hint as="span">The Scrapers window imports new files here while it watches. Leave empty to use Downloads.</Hint></Label>
+          <div><div class="frow"><input class="inp" id="d-sc" bind:value={dl.scrape_watch_dir} placeholder={v.default_watch_dir} autocomplete="off" spellcheck="false" />{#if isDesktop()}<Button size="sm" onclick={() => browse('scrape_watch_dir', 'folder')}>Browse</Button>{/if}</div></div>
+        </GroupBox>
+      {:else}{@render settingsLoading()}{/if}
+  </div>
+  <Disclosure class="set-fold" summary="Tool folders and removal">
+    {@render videoAdvanced()}
+    {@render browserAdvanced()}
+  </Disclosure>
+{/snippet}
+
 <!-- one API key row of a group: the field, Save key, Get an API key, Remove key, then its state -->
 {#snippet keyField(k: string, label: string)}
   {@const compact = (k === 'openai' || k === 'anthropic') && !!v?.keys[k] && !replacing[k]}
-  {#if compact}<Label as="span">{label}</Label>{:else}<Label for={`k-${k}`}>{label}{#if k === 'openai'}{' '}<Hint as="span" tone="positive">(Recommended)</Hint>{/if}</Label>{/if}
-  <div data-key-replacement={replacing[k] ? k : undefined}>
-    {#if compact}
-      <Status id={`k-${k}-st`} on={!clear[k]} aria-live="polite">{keyState(k)}</Status>
-      <div class="frow">
-        {#if clear[k]}
-          <Button size="sm" disabled={busy} onclick={() => saveKey(k)}>Confirm removal</Button><TextButton disabled={busy} onclick={() => { clear[k] = false; keyResult[k] = {} }}>Keep key</TextButton>
-        {:else}
-          <TextButton id={`replace-${k}`} disabled={busy} onclick={() => { replacing[k] = true; keyResult[k] = {}; void tick().then(() => document.getElementById(`k-${k}`)?.focus()) }}>Replace…</TextButton>
-          <TextButton disabled={busy} onclick={() => { clear[k] = true; keyResult[k] = {} }}>Remove key</TextButton>
-        {/if}
-      </div>
-    {:else}
-    <div class="frow">
-      <input class="inp" id={`k-${k}`} type="password" bind:value={keyIn[k]} disabled={busy && (!keySaving || keySaving === k)} oninput={() => { keyResult[k] = {} }} placeholder={v?.keys[k] ? 'Saved on this PC. Paste a new one to replace it' : k === 'local' ? 'Optional' : `${KEY_NAMES[k]} API key`} autocomplete="off" spellcheck="false" aria-describedby={`k-${k}-st`} />
-      <Button variant={primaryKey === k ? 'pri' : 'default'} keep size="sm" disabled={busy || !keyEdited(k)} onclick={() => saveKey(k)}>{keySaving === k ? 'Saving…' : clear[k] && !keyIn[k]?.trim() ? 'Confirm removal' : `Save ${KEY_NAMES[k]} key`}</Button>
-      {#if k === 'anthropic' || k === 'openai'}<Button size="sm" aria-label={`Get an ${KEY_NAMES[k]} API key`} onclick={() => openKeyPage(k)}>Get an API key</Button>{/if}
-      {#if replacing[k]}<TextButton disabled={busy} onclick={() => cancelKeyReplacement(k)}>Cancel</TextButton>
-      {:else if v?.keys[k]}<TextButton disabled={busy && (!keySaving || keySaving === k)} aria-pressed={!!clear[k]} onclick={() => { clear[k] = !clear[k]; keyResult[k] = {} }}>{clear[k] ? 'Keep key' : 'Remove key'}</TextButton>{/if}
+  {#snippet keyHint()}
+    {#if keyEdited(k)}<small class="set-draft">Unsaved</small>{/if}
+    {#if k === 'openai'}<Hint as="span">Used for Wiskit, search by meaning and voice transcription.</Hint>
+    {:else if k === 'anthropic'}<Hint as="span">Optional. Use Claude for Wiskit answers and summaries.</Hint>{/if}
+  {/snippet}
+  <div class="set-field">
+    {#if compact}<Label as="span" id={`set-s-keys-${k}`} tabindex={-1}>{label}{@render keyHint()}</Label>
+    {:else}<Label for={`k-${k}`} id={`set-s-keys-${k}`} tabindex={-1}>{label}{@render keyHint()}</Label>{/if}
+    <div data-key-replacement={replacing[k] ? k : undefined}>
+      {#if compact}
+        <Status id={`k-${k}-st`} on={!clear[k]} aria-live="polite">{keyState(k)}</Status>
+        <div class="frow">
+          {#if clear[k]}
+            <Button size="sm" disabled={busy} onclick={() => saveKey(k)}>Confirm removal</Button><TextButton disabled={busy} onclick={() => { clear[k] = false; keyResult[k] = {} }}>Keep key</TextButton>
+          {:else}
+            <TextButton id={`replace-${k}`} disabled={busy} onclick={() => { replacing[k] = true; keyResult[k] = {}; void tick().then(() => document.getElementById(`k-${k}`)?.focus()) }}>Replace…</TextButton>
+            <TextButton disabled={busy} onclick={() => { clear[k] = true; keyResult[k] = {} }}>Remove key</TextButton>
+          {/if}
+        </div>
+      {:else}
+        <div class="frow set-key-entry">
+          <input class="inp" id={`k-${k}`} type="password" bind:value={keyIn[k]} disabled={busy && (!keySaving || keySaving === k)} oninput={() => { keyResult[k] = {} }} placeholder={v?.keys[k] ? 'Saved on this PC. Paste a new one to replace it' : k === 'local' ? 'Optional' : `${KEY_NAMES[k]} API key`} autocomplete="off" spellcheck="false" aria-describedby={`k-${k}-st`} />
+          <Button variant={primaryKey === k ? 'pri' : 'default'} keep size="sm" disabled={busy || !keyEdited(k)} onclick={() => saveKey(k)}>{keySaving === k ? 'Saving…' : clear[k] && !keyIn[k]?.trim() ? 'Confirm removal' : `Save ${KEY_NAMES[k]} key`}</Button>
+          {#if k === 'anthropic' || k === 'openai'}<Button size="sm" aria-label={`Get an ${KEY_NAMES[k]} API key`} onclick={() => openKeyPage(k)}>Get an API key</Button>{/if}
+          {#if replacing[k]}<TextButton disabled={busy} onclick={() => cancelKeyReplacement(k)}>Cancel</TextButton>
+          {:else if v?.keys[k]}<TextButton disabled={busy && (!keySaving || keySaving === k)} aria-pressed={!!clear[k]} onclick={() => { clear[k] = !clear[k]; keyResult[k] = {} }}>{clear[k] ? 'Keep key' : 'Remove key'}</TextButton>{/if}
+        </div>
+        <Status id={`k-${k}-st`} on={!!v?.keys[k] && !(clear[k] && !keyIn[k]?.trim())} aria-live="polite">{keyState(k)}</Status>
+      {/if}
+      {#if k === 'local'}<Hint>Optional. Ollama accepts any word here, such as local.</Hint>{/if}
+      {#if keyResult[k]?.error}<Hint tone="error" role="alert">{keyResult[k].error}</Hint>
+      {:else if keyResult[k]?.saved}<Hint role="status">{v?.keys[k] ? 'Saved on this PC. Provider access has not been tested.' : 'Key removed from this PC.'}</Hint>{/if}
     </div>
-    <Status id={`k-${k}-st`} on={!!v?.keys[k] && !(clear[k] && !keyIn[k]?.trim())} aria-live="polite">{keyState(k)}</Status>
-    {/if}
-    {#if k === 'local'}<Hint>Optional. Ollama accepts any word here, such as local.</Hint>{/if}
-    {#if keyResult[k]?.error}<Hint tone="error" role="alert">{keyResult[k].error}</Hint>
-    {:else if keyResult[k]?.saved}<Hint role="status">{v?.keys[k] ? 'Saved on this PC. Provider access has not been tested.' : 'Key removed from this PC.'}</Hint>{/if}
   </div>
 {/snippet}
 
@@ -915,123 +870,134 @@
 <svelte:window onkeydowncapture={escKey} onpointerdowncapture={e => { if (!overviewTaskNode?.contains(e.target as Node)) overviewTaskFocused = false }} />
 <div class="set-layout">
   <div class="set-nav">
+    <strong class="set-nav-title"><span class="set-nav-mark" aria-hidden="true"><svg class="set-icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M8 3v6M15 9v6M10 15v6" /></svg></span>Settings</strong>
     <div class="set-find">
-      <Label for="set-find">Find a setting</Label>
+      <Label for="set-find">Find a setting</Label><kbd aria-hidden="true">/</kbd>
       <input class="inp" id="set-find" type="search" bind:value={find} onkeydown={findKey} placeholder="cookies, update…" autocomplete="off" spellcheck="false" aria-controls="set-found" />
     </div>
-    {#if find.trim()}{@render results('set-found')}{/if}
     <div role="tablist" aria-label="Settings sections" aria-orientation="vertical" hidden={!!find.trim()}>
       {#each TABS as t, i (t.id)}
-        {#if i === 0 || TABS[i - 1].group !== t.group}<span class="set-group" aria-hidden="true">{t.group}</span>{/if}
+        {#if t.id !== 'about' && (i === 0 || TABS[i - 1].group !== t.group)}<span class="set-group" aria-hidden="true">{t.group}</span>{/if}
+        {#if t.id === 'about'}<span class="set-nav-footer" aria-hidden="true"></span>{/if}
+        {@const note = navNote(t.id)}
         <button class="set-tab" class:dirty={dirty.includes(t.id)} type="button" role="tab" id={`set-t${t.id}`} aria-controls="set-panel" aria-selected={cur === t.id}
-          tabindex={cur === t.id ? 0 : -1} onclick={() => selectTab(t.id)} onkeydown={tabKey}>{t.label}{#if navNote(t.id)}<br /><small>{navNote(t.id)}</small>{/if}</button>
+          tabindex={cur === t.id ? 0 : -1} onclick={() => selectTab(t.id)} onkeydown={tabKey}><svg class="set-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[t.id]} /></svg><span>{t.label}</span>
+          {#if note}<span class="sr">{note}</span>{#if note !== 'Not saved yet'}<span class="set-nav-status" class:working={note === 'Working'} aria-hidden="true">{note === 'Working' ? '…' : '!'}</span>{/if}{/if}
+        </button>
       {/each}
     </div>
   </div>
   <div class="set-content">
     <div class="set-picker">
       <div>
-        <Label for="set-find-m">Find a setting</Label>
-        <input class="inp" id="set-find-m" type="search" bind:value={find} onkeydown={findKey} placeholder="cookies, update…" autocomplete="off" spellcheck="false" aria-controls="set-found-m" />
+        <Label class="sr" for="set-find-m">Find a setting</Label>
+        <input class="inp" id="set-find-m" type="search" bind:value={find} onkeydown={findKey} placeholder="Find a setting" autocomplete="off" spellcheck="false" aria-controls="set-found" />
       </div>
       <div>
-        <Label for="set-section">Section</Label>
+        <Label class="sr" for="set-section">Section</Label>
         <select class="inp" id="set-section" value={cur} onchange={e => { if (!selectTab((e.currentTarget as HTMLSelectElement).value as Page)) (e.currentTarget as HTMLSelectElement).value = cur }}>
           {#each GROUPS as g (g)}
             <optgroup label={g}>{#each TABS.filter(t => t.group === g) as t (t.id)}<option value={t.id}>{t.label}{navNote(t.id) ? ` (${navNote(t.id)})` : ''}</option>{/each}</optgroup>
           {/each}
         </select>
       </div>
-      {#if find.trim()}{@render results('set-found-m')}{/if}
     </div>
 <WinBody bind:ref={body}>
+  {#if find.trim()}
+    <header class="set-heading"><h2>Search settings</h2><Hint>Choose a result to open the setting.</Hint></header>
+    {@render results('set-found')}
+  {/if}
+  <div hidden={!!find.trim()}>
   <header class="set-heading">
-    <h2 tabindex="-1" data-autofocus bind:this={heading}>{current.label}</h2>
+    <small class="set-group">{current.group}</small>
+    <h2 tabindex="-1" data-autofocus bind:this={heading}>{cur === 'overview' ? 'Workspace overview' : current.label}</h2>
     <Hint>{current.help}</Hint>
     {#if navigationBlocked}<Hint role="status">{navigationBlocked}</Hint>{/if}
-    {#if cur === 'ai'}<small class="set-save-note">Key edits save with their own key; the rest with Save.</small>{/if}
   </header>
 
   <div role="tabpanel" id="set-panel" aria-labelledby={`set-t${cur}`} tabindex="0">
     <!-- tab:overview -->
     <div hidden={cur !== 'overview'}><div class="set-calm">
-      <GroupBox tone="summary" aria-label="Your setup at a glance">
-        <Label as="span">Updates</Label>
-        <div><Status state={updatesStatus.tone}>{updatesStatus.text}</Status><TextButton aria-label="Open Updates" onclick={() => jumpTo('set-s-app-updates')}>Open</TextButton></div>
-        <Label as="span">Wiskit & AI</Label>
-        <div><Status state={aiChoice.line.tone}>{aiChoice.line.text}</Status><TextButton aria-label="Open Wiskit & AI" onclick={() => jumpTo(aiChoice.id)}>Open</TextButton></div>
-        <Label as="span">Imports & downloads</Label>
-        <div><Status state={importsChoice.line.tone}>{importsChoice.line.text}</Status><TextButton aria-label="Open Imports & downloads" onclick={() => jumpTo(importsChoice.id)}>Open</TextButton></div>
-        <Label as="span">Obsidian & map</Label>
-        <div><Status state={obsidianChoice.line.tone}>{obsidianChoice.line.text}</Status><TextButton aria-label="Open Obsidian & map" onclick={() => jumpTo(obsidianChoice.id)}>Open</TextButton></div>
-        {#each [{ id: 'account' as const, label: 'Google account', anchor: 'set-s-sync-account' }, { id: 'backup' as const, label: 'Backup', anchor: 'set-s-sync-uploads' }, { id: 'recovery' as const, label: 'Recovery', anchor: 'set-s-sync-recovery' }, { id: 'phones' as const, label: 'Phones', anchor: 'set-s-sync-pair' }] as row (row.id)}
-          <Label as="span">{row.label}</Label><div><Status state={backupView.rows[row.id].tone}>{backupView.rows[row.id].text}</Status><TextButton aria-label={`Open ${row.label}`} onclick={() => jumpTo(row.anchor)}>Open</TextButton></div>
-        {/each}
-        {#if dirty.length}<Label as="span">Not saved yet</Label><div><Hint>{dirtyNames.join(', ')}.</Hint></div>{/if}
-      </GroupBox>
+      <SettingsBackupHero state={backupView} last={cloud?.last_publish ? when(cloud.last_publish) : ''} onaction={backupAction} onsettings={() => jumpTo('set-s-sync-status')} reason={cloudBusy ? 'Waiting for this backup action to finish.' : ''} />
+      {#if cloudError}<div><Hint tone="error" role="alert">Could not load the cloud settings: {cloudError}</Hint><Button size="sm" onclick={() => loadCloud()}>Retry</Button></div>{/if}
+      {#if cloudErr?.where === 'backup'}<Hint tone="error" role="alert">{cloudErr.msg}</Hint>{/if}
+      <div class="set-home-grid">
+        <section><h3>Library tools</h3><div class="set-home-list">
+          {#each [{ label: 'Wiskit & AI', icon: 'ai' as const, choice: aiChoice }, { label: 'Imports & downloads', icon: 'imports' as const, choice: importsChoice }, { label: 'Obsidian & map', icon: 'obsidian' as const, choice: obsidianChoice }] as row (row.label)}
+            <button type="button" class="set-home-row" onclick={() => jumpTo(row.choice.id)}>
+              <span class={`set-tile ${row.icon}`}>
+                {#if row.icon === 'ai'}<svg viewBox="23 26 52 30" aria-hidden="true">
+                  <defs><filter id="set-tile-wiskit" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  -3 4 -4 0 6" /></filter></defs>
+                  <image href="/wiskit/sheet.png" width="672" height="392" filter="url(#set-tile-wiskit)" style="image-rendering:pixelated"/>
+                </svg>
+                {:else}<svg viewBox="0 0 30 30" aria-hidden="true" stroke="#393a34" stroke-width="1.25" stroke-linejoin="round">
+                  {#if row.icon === 'imports'}
+                    <path d="M4 7h13l3 3h7v13H4z" fill="#7f9f9c"/><path d="M3 11h23l-4 13H2z" fill="#aecfca"/><path d="M12 3h5v9h4l-7 6-6-6h4z" fill="#f7edd2"/>
+                  {:else}
+                    <path d="m14 2 10 7-2 12-7 7-9-7-2-10z" fill="#a18bc9"/><path d="m14 2 1 12 9-5-2 12-7 7-4-12z" fill="#725e95"/><path d="m14 2-3 14-7-5z" fill="#c6b5dc"/>
+                  {/if}
+                </svg>{/if}
+              </span>
+              <span class="set-home-copy"><b>{row.label}</b><small>{row.choice.line.text}</small></span><span aria-hidden="true">&rarr;</span>
+            </button>
+          {/each}
+        </div></section>
+        <section><h3>This PC</h3><div class="set-home-list readout">
+          {#each [{ label: 'Library folder', icon: 'library' as const, detail: appv?.data_dir ?? 'Checking…', id: 'set-s-app-folder' }, { label: 'Paired phones', icon: 'phones' as const, detail: backupView.rows.phones.text, id: 'set-s-sync-pair' }, { label: 'Desktop updates', icon: 'about' as const, detail: updatesStatus.text, id: 'set-s-app-updates' }] as row (row.id)}
+            <button type="button" class="set-home-row" onclick={() => jumpTo(row.id)}><svg class="set-icon" viewBox="0 0 24 24" aria-hidden="true"><path d={ICONS[row.icon]} /></svg><span class="set-home-copy"><b>{row.label}</b><small>{row.detail}</small></span><span aria-hidden="true">&rarr;</span></button>
+          {/each}
+        </div></section>
+      </div>
       {#if backupView.task}<div bind:this={overviewTaskNode} onfocusin={() => { overviewTaskFocused = true }} onfocusout={e => { if (e.relatedTarget && !overviewTaskNode?.contains(e.relatedTarget as Node)) overviewTaskFocused = false }}><BackupTaskPanel task={backupView.task} source={cloud?.task ?? null} onaction={backupAction} allowPrimary={!dirty.length && !backupForm} /></div>{/if}
-      <GroupBox active={!!nextStep} aria-label="Next step">
-        <Label as="span">Next step</Label>
-        <div><Hint>{nextStep ? nextStep.line : 'Everything you use is set up. AI, video tools and cloud connections stay optional.'}</Hint></div>
-        {#if nextStep?.run && nextStep.key && !backupView.task?.primary}
-          <span></span>
-          <div><div class="frow"><Button variant="pri" size="sm" onclick={nextStep.run}>{nextStep.key}</Button></div></div>
-        {/if}
-      </GroupBox>
     </div></div>
     <!-- /tab:overview -->
     <!-- tab:general -->
-    <div hidden={cur !== 'general'}>{#if visited.general}<div class="set-calm">
+    <div hidden={!['desktop', 'library', 'about'].includes(cur)}>{#if visited.desktop || visited.library || visited.about}<div class="set-calm">
       {#if appv}
-        <GroupBox tone="summary" aria-label="General status">
-          <Label as="span">Version</Label>
-          <div><Status state={updatesStatus.tone}>{updatesStatus.text}</Status></div>
-          <Label as="span">Library</Label>
-          <div><span>{appv.data_dir}{appv.data_dir_next !== appv.data_dir ? ` · from the next start: ${appv.data_dir_next}` : ''}</span></div>
-          <Label as="span">Features</Label>
-          <div><Status on>All features available · support is optional</Status></div>
-        </GroupBox>
-
-        <GroupBox aria-label="Startup">
-          <Label as="span" id="set-s-app-startup" tabindex={-1}>Startup</Label>
-          <div>
-            <ToggleRow id="a-auto" info="Starts Brainamon in the background when you sign in to Windows." label="Start with Windows" checked={appv.autostart} disabled={appBusy} onchange={setAutostart} />
-            <ToggleRow id="a-widget" info="Keeps Wiskit on top of your desktop to capture something or ask a question. With Start with Windows on, he appears at sign-in." label="Wiskit on desktop" checked={appv.widget} disabled={appBusy} onchange={setWidget} />
-            <ToggleRow id="a-tray" info="Closing or minimizing keeps Brainamon in the notification area, with Wiskit if he is on the desktop. Click either to reopen; quit from their menus." label="Minimize to tray" checked={appv.tray} disabled={appBusy} onchange={setTray} />
-            <ToggleRow id="a-warm" info="Keeps about 400 MB in memory so the window comes back at once. Off, reopening takes 2 to 3 seconds and restores your workspace." label="Reopen instantly" note={appv.tray ? 'uses about 400 MB' : 'needs Minimize to tray'} checked={appv.warm} disabled={appBusy || !appv.tray} onchange={setWarm} />
-            <ToggleRow id="a-notice" info="Says where Brainamon went each time it goes to the tray. The first time always says it; the tray menu has the same switch." label="Tray notice" note={appv.tray ? '' : 'needs Minimize to tray'} checked={appv.notice} disabled={appBusy || !appv.tray} onchange={setNotice} />
+        <div hidden={cur !== 'desktop'} class="set-calm set-desktop">
+        <section aria-labelledby="set-s-app-startup">
+          <h3 class="set-section-title" id="set-s-app-startup" tabindex="-1">Startup and window</h3>
+          <div class="set-rows">
+            <ToggleRow id="a-auto" note="Starts Brainamon in the background when you sign in to Windows." label="Start with Windows" checked={appv.autostart} disabled={appBusy} onchange={setAutostart} />
+            <ToggleRow id="a-widget" note="Keeps Wiskit on top of your desktop to capture something or ask a question. With Start with Windows on, he appears at sign-in." label="Show Wiskit on the desktop" checked={appv.widget} disabled={appBusy} onchange={setWidget} />
+            <ToggleRow id="a-tray" note="Closing or minimizing keeps Brainamon in the notification area, with Wiskit if he is on the desktop. Click either to reopen; quit from their menus." label="Keep Brainamon in the system tray" checked={appv.tray} disabled={appBusy} onchange={setTray} />
+            <ToggleRow id="a-warm" label="Reopen instantly" note={appv.tray ? 'Keeps about 400 MB in memory for a faster return.' : 'Turn on the system tray above to use this.'} checked={appv.warm} disabled={appBusy || !appv.tray} onchange={setWarm} />
+            <ToggleRow id="a-notice" label="Show a tray reminder" note={appv.tray ? "Says where Brainamon went each time it goes to the tray. The first time always says it; the tray menu has the same switch." : "Turn on the system tray above to use this."} checked={appv.notice} disabled={appBusy || !appv.tray} onchange={setNotice} />
           </div>
-        </GroupBox>
+        </section>
 
-        <GroupBox aria-label="Notifications">
-          <Label as="span" id="set-s-app-notify" tabindex={-1}>Notifications</Label>
-          <div>
-            <ToggleRow id="a-toasts" label="Windows notifications" note="while Brainamon is in the background" checked={appv.toasts.on} disabled={appBusy} onchange={on => setToasts({ on })} />
-            {#if appv.toasts.on}
-              <div role="group" aria-label="Notify me when">
-                {#each TOAST_KINDS as [key, label] (key)}<ToggleRow id={`a-toast-${key}`} {label} checked={appv.toasts[key]} disabled={appBusy} onchange={on => setToasts({ [key]: on })} />{/each}
+        <section aria-labelledby="set-s-app-notify">
+          <h3 class="set-section-title" id="set-s-app-notify" tabindex="-1">Notifications</h3>
+          <div class="set-rows">
+            <ToggleRow id="a-toasts" label="Windows notifications" note="Show notifications while Brainamon is in the background." checked={appv.toasts.on} disabled={appBusy} onchange={on => setToasts({ on })} />
+            {#each TOAST_KINDS as [key, label, note] (key)}
+              <ToggleRow id={`a-toast-${key}`} {label} note={appv.toasts.on ? note : 'Turn on Windows notifications above to receive these alerts.'} checked={appv.toasts[key]} disabled={appBusy || !appv.toasts.on} onchange={on => setToasts({ [key]: on })} />
+            {/each}
+            <div class="set-row">
+              <div><strong>Test notification</strong><Hint>Preview how a background alert looks.</Hint>
+                {#if testLine}<Hint tone={testFailed ? 'error' : 'hint'} role={testFailed ? 'alert' : 'status'}>{testLine}</Hint>{/if}
               </div>
-            {:else}<Hint>Off by default. Turn on to choose which events notify you.</Hint>{/if}
+              <Button size="sm" disabled={testing} onclick={testToast}>{testing ? 'Sending…' : 'Send a test'}</Button>
+            </div>
           </div>
-          <span></span>
-          <div>
-            {#if testLine}<Hint tone={testFailed ? 'error' : 'hint'} role={testFailed ? 'alert' : 'status'}>{testLine}</Hint>{/if}
-            <div class="frow"><TextButton disabled={testing} onclick={testToast}>{testing ? 'Sending…' : 'Send a test'}</TextButton></div>
-          </div>
-        </GroupBox>
+        </section>
 
+        <Disclosure id="set-s-app-quit" tabindex={-1} class="set-fold" summary="Quit the desktop app">
+          <div class="set-row"><div><strong>Quit completely</strong><Hint id="set-quit-hint">{appv.can_quit ? 'Stop background jobs and close the tray widget.' : 'Quit is available from the installed desktop app.'}</Hint></div>
+            <Button variant="danger" size="sm" disabled={appBusy || !appv.can_quit} aria-describedby="set-quit-hint" onclick={quitApp}>{quitting ? 'Quitting…' : 'Quit completely'}</Button>
+          </div>
+        </Disclosure>
+        </div>
+        <div hidden={cur !== 'about'} class="set-calm">
+        <h3 class="set-section-title">Desktop updates</h3>
         <GroupBox active={!!upd?.newer && appv.frozen && !updLater} aria-label="Updates">
-          <Label as="span" id="set-s-app-updates" tabindex={-1}>Updates</Label>
+          <Label as="span" id="set-s-app-updates" tabindex={-1}>Desktop build<Hint as="span">Brainamon {appv.version} · {appv.frozen ? "installed" : "running from source"}</Hint></Label>
           <div>
             {#if upd && !updError}
               {#if upd.error}<Hint tone="error" role="alert">{upd.error}</Hint>
               {:else}<Status on={!upd.newer} role="status">{upd.newer ? `Version ${upd.latest} is available${upd.size ? ` (${Math.round(upd.size / 1048576)} MB)` : ''}.${appv.frozen ? updState === 'ready' ? ' Downloaded and checked: ready to install.' : '' : ' Running from source: update with git.'}` : `Up to date (${upd.current}).`}</Status>{/if}
               {#if upd.newer && upd.notes}<Disclosure summary={`What is new in ${upd.latest}`}><Hint as="pre" class="set-notes">{upd.notes}</Hint></Disclosure>{/if}
             {/if}
-            {#if appv.frozen}<ToggleRow id="set-auto-update" info={"Updates come from Brainamon's releases on GitHub. A download is checked against its SHA-256 before it can install. Automatic updates check daily and download in the background; installation waits for Install and restart."} label="Automatic updates" note="installs only when you choose Install and restart" checked={appv.automatic_updates} disabled={appBusy} onchange={setAutomatic} />{/if}
-          </div>
-          <span></span>
-          <div>
             {#if updState === 'checking'}<Progress label="Checking for updates" />
             {:else if updState === 'downloading'}<Progress label="Downloading the update" pct={updPct} />
             {:else if updState === 'installing'}<Progress label="Starting the installer" />{/if}
@@ -1051,59 +1017,74 @@
             </div>
           </div>
         </GroupBox>
+        {#if appv.frozen}
+          <div class="set-rows">
+            <ToggleRow id="set-auto-update" info="Brainamon verifies the download against its SHA-256 before installing." label="Automatic updates" note="Check daily. Downloaded updates install when you choose Install and restart." checked={appv.automatic_updates} disabled={appBusy} onchange={setAutomatic} />
+          </div>
+        {/if}
 
-        <GroupBox active={changingFolder} aria-label="Library folder">
-          <Label as="span" id="set-s-app-folder" tabindex={-1}>Library folder<InfoTip label="How to move a library" text="Nothing is moved or copied. Quit Brainamon, copy the folder, start Brainamon, choose the copy here, then restart." /></Label>
-          <div>
-            <Hint>{appv.data_dir}</Hint>
-            {#if appv.data_dir_next !== appv.data_dir}<Status role="status">Opens after a restart: {appv.data_dir_next}</Status>{/if}
-            {#if !appv.frozen}<Hint>Running from source: the folder comes from CM_DATA_DIR.</Hint>{/if}
-            {#if changingFolder && appv.frozen}
+        </div>
+        <div hidden={cur !== 'library'} class="set-calm">
+        <section aria-labelledby="set-storage-title">
+          <h3 class="set-section-title" id="set-storage-title">Storage on this PC</h3>
+          <div class="set-rows">
+            <div class="set-row" id="set-s-app-folder" tabindex="-1">
+              <div><strong>Current library</strong><Hint>{appv.data_dir}</Hint></div>
+              <Status on>In use</Status>
+            </div>
+            <div class="set-row">
+              <div>
+                <strong>Open another library</strong>
+                {#if appv.data_dir_next !== appv.data_dir}<Hint role="status">Opens after a restart: {appv.data_dir_next}</Hint>
+                {:else if !appv.frozen}<Hint>Running from source: the folder comes from CM_DATA_DIR.</Hint>
+                {:else}<Hint>Choose an empty folder or one containing a Brainamon library. It opens after a restart.</Hint>{/if}
+              </div>
               <div class="frow">
-                <input class="inp" bind:value={newData} placeholder="Another library folder: empty, or one with content_manager.db" aria-label="New library folder" autocomplete="off" spellcheck="false" />
-                {#if isDesktop()}<Button size="sm" onclick={browseData}>Browse</Button>{/if}
+                {#if appv.data_dir_next !== appv.data_dir && appv.can_quit}<Button variant={changingFolder ? 'default' : 'pri'} size="sm" disabled={appBusy} onclick={restart}>{restarting ? 'Restarting…' : 'Restart now to open it'}</Button>{/if}
+                {#if appv.frozen && !changingFolder}<Button size="sm" onclick={() => (changingFolder = true)}>Choose folder…</Button>{/if}
+              </div>
+            </div>
+            {#if changingFolder && appv.frozen}
+              <div class="set-row">
+                <Label for="set-library-path">New library folder</Label>
+                <div class="frow">
+                  <input class="inp" id="set-library-path" bind:value={newData} autocomplete="off" spellcheck="false" />
+                  {#if isDesktop()}<Button size="sm" onclick={browseData}>Browse</Button>{/if}
+                  <Button variant="pri" size="sm" disabled={appBusy || !newData.trim()} onclick={async () => { await setDataDir(); if (!newData) changingFolder = false }}>Use it</Button>
+                  <TextButton disabled={appBusy} onclick={() => { changingFolder = false; newData = '' }}>Cancel</TextButton>
+                </div>
               </div>
             {/if}
           </div>
-          <span></span>
-          <div>
-            <div class="frow">
-              {#if appv.data_dir_next !== appv.data_dir && appv.can_quit}<Button variant={changingFolder ? 'default' : 'pri'} size="sm" disabled={appBusy} onclick={restart}>{restarting ? 'Restarting…' : 'Restart now to open it'}</Button>{/if}
-              {#if appv.frozen && changingFolder}
-                <Button variant="pri" size="sm" disabled={appBusy || !newData.trim()} onclick={async () => { await setDataDir(); if (!newData) changingFolder = false }}>Use it</Button>
-                <TextButton disabled={appBusy} onclick={() => { changingFolder = false; newData = '' }}>Cancel</TextButton>
-              {:else if appv.frozen}
-                <Button size="sm" onclick={() => (changingFolder = true)}>Use another folder…</Button>
-              {/if}
+        </section>
+        <Disclosure class="set-fold" summary="Moving a library">
+          <div class="set-row"><div><strong>Keep your existing items</strong><Hint>Quit Brainamon, copy the entire library folder to its new location, then choose the copy here and restart. Choosing a folder leaves the files where they are.</Hint></div></div>
+        </Disclosure>
+
+        </div>
+        <div hidden={cur !== 'about'} class="set-calm">
+        <h3 class="set-section-title">Help and support</h3>
+        <GroupBox aria-label="About" class="set-fields">
+          <div class="set-field">
+            <Label as="span" id="set-s-app-diagnostics" tabindex={-1}>Export diagnostics<Hint as="span">Create a local support ZIP with logs, the version and a settings summary. API keys, email addresses and your user folder are removed.</Hint></Label>
+            <div>
+              {#if diagBusy}<Progress label="Exporting diagnostics" />{/if}
+              {#if diag}<Status on role="status">Saved: {diag}</Status>{/if}
+              {#if diagError}<Hint tone="error" role="alert">{diagError}</Hint>{/if}
+              <div class="frow"><TextButton disabled={diagBusy} onclick={exportDiagnostics}>{diagBusy ? 'Exporting…' : 'Export diagnostics'}</TextButton>{#if diag}<TextButton onclick={revealDiag}>Open folder</TextButton>{/if}</div>
             </div>
           </div>
+          <div class="set-field">
+            <Label as="span" id="set-s-app-about" tabindex={-1}>Privacy and licenses<Hint as="span">Read how Brainamon handles local data and third-party software.</Hint></Label>
+            <div class="frow"><TextButton onclick={() => runCmd('about')}>Privacy and licenses…</TextButton></div>
+          </div>
+          <div class="set-field">
+            <Label as="span">Contact support</Label>
+            <div><a href="mailto:me@fredtomas.com">me@fredtomas.com</a></div>
+          </div>
         </GroupBox>
-
         <LicenseSettings />
-
-        <GroupBox aria-label="About">
-          <Label as="span" id="set-s-app-about" tabindex={-1}>About</Label>
-          <div>
-            <Hint>Brainamon {appv.version} · {appv.frozen ? 'installed' : 'running from source'} · <a href="mailto:me@fredtomas.com">me@fredtomas.com</a></Hint>
-          </div>
-          <Label as="span" id="set-s-app-diagnostics" tabindex={-1}>Diagnostics<InfoTip label="What Export diagnostics does" text={'Export diagnostics writes a support zip with logs, the version and a settings summary. API keys, email addresses and your user folder are removed. The zip stays on this PC; nothing is sent.'} /></Label>
-          <div>
-            {#if diagBusy}<Progress label="Exporting diagnostics" />{/if}
-            {#if diag}<Status on role="status">Saved: {diag}</Status>{/if}
-            {#if diagError}<Hint tone="error" role="alert">{diagError}</Hint>{/if}
-            <div class="frow"><TextButton disabled={diagBusy} onclick={exportDiagnostics}>{diagBusy ? 'Exporting…' : 'Export diagnostics'}</TextButton>{#if diag}<TextButton onclick={revealDiag}>Open folder</TextButton>{/if}</div>
-          </div>
-          <span></span>
-          <div>
-            <div class="frow">
-              <TextButton onclick={() => runCmd('about')}>Privacy and licenses…</TextButton>
-            </div>
-            <Disclosure id="set-s-app-quit" tabindex={-1} summary="More: quit completely">
-              {#if !appv.can_quit}<Hint>Quit is not available here: this server was not started by the Brainamon app.</Hint>{/if}
-              <Button variant="danger" size="sm" disabled={appBusy || !appv.can_quit} onclick={quitApp}>{quitting ? 'Quitting…' : 'Quit completely'}</Button>
-            </Disclosure>
-          </div>
-        </GroupBox>
+        </div>
       {:else if appError}
         <Hint tone="error" role="alert">Could not load the app settings: {appError}</Hint><div class="frow"><Button size="sm" onclick={loadApp}>Retry</Button></div>
       {:else}
@@ -1115,45 +1096,89 @@
     <div hidden={cur !== 'ai'}>{#if visited.ai}<div class="set-calm">
       {#if v}
         {@const wiskitLabel = v.models.providers.find(p => p.id === wiskit.provider)?.label ?? wiskit.provider}
-        {@const wiskitModel = v.models.models[wiskit.provider]?.find(m => m.id === wiskit.model)?.label ?? wiskit.model}
         {@const embedLabel = v.models.embed_providers.find(p => p.id === embed)?.label ?? embed}
-        <GroupBox tone="summary" aria-label="AI status">
-          <Label as="span">Status</Label><div><Status state={aiChoice.line.tone}>{aiChoice.line.text}</Status></div>
-          <Label as="span">Wiskit</Label>
-          <div><Status on={wiskitOn}>{wiskitOn ? `${wiskitLabel} · ${wiskitModel}` : `Needs a ${wiskitLabel} key`}</Status></div>
-          <Label as="span">Search</Label>
-          <div><Status on={!!v.keys[embed]}>{v.keys[embed] ? embedLabel : `Needs ${embed === 'openai' ? 'an OpenAI' : 'a FreeLLMAPI'} key`}</Status></div>
-          <Label as="span">Transcription</Label>
-          <div><Status on={!!v.keys.openai && audioReady}>{v.keys.openai ? 'OpenAI GPT-Transcribe' : 'Needs an OpenAI key'} · {audioToolsError ? 'audio tools not checked' : !audioTools ? 'checking audio tools…' : audioReady ? 'FFmpeg ready' : 'FFmpeg missing'}</Status></div>
-        </GroupBox>
-
-        <GroupBox active={!v.keys.openai && !v.keys.anthropic} aria-label="API keys">
-          <Label as="span" id="set-s-keys-main" tabindex={-1}>API keys</Label>
-          <div><Hint>{v.keys.openai || v.keys.anthropic ? 'Keys are saved on this PC; choose Replace to change one.' : 'Paste a key. OpenAI covers Wiskit, search and transcription; Anthropic is optional, for Wiskit only.'}</Hint></div>
+        <h3 class="set-section-title" id="set-s-keys-main" tabindex="-1">Provider keys</h3>
+        <GroupBox class="set-fields" active={!v.keys.openai && !v.keys.anthropic} aria-label="API keys">
           {@render keyField('openai', 'OpenAI')}
           {@render keyField('anthropic', 'Anthropic')}
-          {#if linkError}<span></span><Hint tone="error" role="alert">Could not open the key page: {linkError}</Hint>{/if}
+          {#if linkError}<Hint tone="error" role="alert">Could not open the key page: {linkError}</Hint>{/if}
         </GroupBox>
 
-        <GroupBox aria-label="Wiskit">
-          <Label as="span" id="set-s-models-wiskit" tabindex={-1}>Wiskit<InfoTip label="What AI sends, and to whom"><span>Wiskit sends prompts, relevant library text, notes, chat context and, for image features, pictures or video frames to the provider you choose. Search sends library and query text for embeddings; transcription sends audio to OpenAI. A provider marked "no key" needs one in <a href="#set-s-keys-main" onclick={e => { e.preventDefault(); jumpTo('set-s-keys-main') }}>API keys</a>.</span><span>Configured endpoints or proxies receive these requests too and may forward them. Provider charges apply separately; the provider's terms and retention apply. Saving a key does not test it.</span></InfoTip></Label>
-          <div>
-            <Hint>{wiskitOn ? `Answers, descriptions and summaries run on ${wiskitLabel}.` : `Add a ${wiskitLabel} key above, or Turn on Wiskit.`}</Hint>
-          </div>
-          <WiskitModelPicker catalog={v.models} bind:choice={wiskit} />
-          <span></span>
-          <div>
-            {#if refreshing}<Progress label="Asking the providers for their model lists" />{/if}
-            {#if refreshed}<Hint role="status">{refreshed}</Hint>{/if}
-            {#if refreshError}<Hint tone="error" role="alert">{refreshError}</Hint>{/if}
-            <div class="frow">
-              {#if !wiskitOn}<Button variant={keyTyped || dirty.length ? 'default' : 'pri'} size="sm" onclick={() => openWiskitKey(v?.models.jarvis.provider)}>Turn on Wiskit</Button>{/if}
+        <h3 class="set-section-title">Assistant and search</h3>
+        <GroupBox aria-label="Wiskit" class="set-fields">
+          <WiskitModelPicker catalog={v.models} bind:choice={wiskit} saved={v.models.jarvis}>
+            <InfoTip label="What AI sends, and to whom"><span>Wiskit sends prompts, relevant library text, notes, chat context and, for image features, pictures or video frames to the provider you choose. Search sends library and query text for embeddings; transcription sends audio to OpenAI. A provider marked "no key" needs one in <a href="#set-s-keys-main" onclick={e => { e.preventDefault(); jumpTo('set-s-keys-main') }}>API keys</a>.</span><span>Configured endpoints or proxies receive these requests too and may forward them. Provider charges apply separately; the provider's terms and retention apply. Saving a key does not test it.</span></InfoTip>
+            <Hint as="span">Prompts, relevant library content and images go to {wiskitLabel}. The provider's terms and charges apply.</Hint>
+          </WiskitModelPicker>
+          <div class="set-field">
+            <Label as="span">Available models<Hint as="span">Check providers for their current model lists.</Hint></Label>
+            <div>
+              {#if !wiskitOn}
+                <div class="frow"><Button variant={keyTyped || dirty.length ? 'default' : 'pri'} size="sm" onclick={() => openWiskitKey(v?.models.jarvis.provider)}>Turn on Wiskit</Button></div>
+              {/if}
+              <Disclosure id="set-s-model-refresh" tabindex={-1} summary="Refresh model lists">
+                <Hint>{foundLine}</Hint><TextButton disabled={refreshing} onclick={refreshModels}>{refreshing ? 'Checking…' : 'Refresh model lists'}</TextButton>
+              </Disclosure>
+              {#if refreshing}<Progress label="Asking the providers for their model lists" />{/if}
+              {#if refreshed}<Hint role="status">{refreshed}</Hint>{/if}
+              {#if refreshError}<Hint tone="error" role="alert">{refreshError}</Hint>{/if}
             </div>
-            <Disclosure id="set-s-model-refresh" tabindex={-1} summary="More: refresh the model lists">
-              <Hint>{foundLine}</Hint><TextButton disabled={refreshing} onclick={refreshModels}>{refreshing ? 'Checking…' : 'Refresh model lists'}</TextButton>
-            </Disclosure>
+          </div>
+          <div class="set-field">
+            <Label for="m-emb" id="set-s-models-search" tabindex={-1}>Search by meaning{#if embed !== v.models.embed_provider}<small class="set-draft">Unsaved</small>{/if}<Hint as="span">Library and query text go to {embedLabel} for embeddings. Switching keeps your search index.</Hint></Label>
+            <div>
+              <select class="inp" id="m-emb" bind:value={embed}>{#each v.models.embed_providers.filter(p => p.id === 'openai' || p.id === 'freellmapi') as p (p.id)}<option value={p.id}>{p.label}</option>{/each}</select>
+            </div>
+          </div>
+          <div class="set-field">
+            <Label as="span" id="set-s-models-voice" tabindex={-1}>Voice transcription<Hint as="span">Audio is sent to OpenAI when you transcribe it.</Hint></Label>
+            <div>
+              {#if !v.keys.openai}<TextButton onclick={() => jumpTo('set-s-keys-main')}>Add an OpenAI key</TextButton>
+              {:else if audioToolsError}<Hint tone="error" role="alert">Could not check audio tools: {audioToolsError}</Hint><TextButton onclick={loadAudioTools}>Check again</TextButton>
+              {:else if !audioTools}<Hint role="status">Checking audio tools…</Hint>
+              {:else if !audioReady}<TextButton onclick={() => jumpTo('set-s-tools-video')}>Set up video tools for audio conversion</TextButton>
+              {:else}<Status on>OpenAI GPT-Transcribe · FFmpeg ready</Status>{/if}
+            </div>
           </div>
         </GroupBox>
+
+        <Disclosure id="set-s-ai-advanced" tabindex={-1} class="set-fold" summary="Local server and FreeLLMAPI" ontoggle={e => { advancedOpen = e.currentTarget.open }}>
+          <div class="set-calm">
+            <GroupBox aria-label="Local server" class="set-fields">
+              <div class="set-field">
+                <Label as="span" id="set-s-local" tabindex={-1}>Local server</Label>
+                <div><Hint>Start Ollama, LM Studio or another OpenAI-compatible server first; Brainamon does not install or start it. Then choose Local (OpenAI-compatible) under SET in the Wiskit panel.</Hint></div>
+              </div>
+              <div class="set-field">
+                <Label for="l-url">Server address{#if !same(plain.local_base, v.plain.local_base)}<small class="set-draft">Unsaved</small>{/if}</Label>
+                <div>
+                  <input class="inp" id="l-url" aria-label="Local server address" bind:value={plain.local_base} placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false" />
+                  <Hint>Prompts and context go to {plain.local_base || 'http://localhost:11434/v1'}. A remote address or forwarding server can send them off this PC; its terms and charges apply.</Hint>
+                </div>
+              </div>
+              {@render keyField('local', 'API key')}
+              <div class="set-field">
+                <Label for="l-mod">Default model{#if !same(plain.local_model, v.plain.local_model)}<small class="set-draft">Unsaved</small>{/if}</Label>
+                <div><input class="inp" id="l-mod" bind:value={plain.local_model} placeholder="Optional model id" autocomplete="off" spellcheck="false" /></div>
+              </div>
+            </GroupBox>
+            <GroupBox aria-label="FreeLLMAPI" class="set-fields">
+              <div class="set-field">
+                <Label as="span" id="set-s-keys-free" tabindex={-1}>FreeLLMAPI</Label>
+                <div><Hint>A shared free pool. Its server and upstream providers can receive your content; their own terms and charges apply.</Hint></div>
+              </div>
+              {@render keyField('freellmapi', 'FreeLLMAPI key')}
+              <div class="set-field">
+                <Label for="k-fu">Server address{#if !same(plain.freellmapi_base, v.plain.freellmapi_base)}<small class="set-draft">Unsaved</small>{/if}</Label>
+                <div>
+                  <input class="inp" id="k-fu" aria-label="FreeLLMAPI server address" bind:value={plain.freellmapi_base} placeholder={v.freellmapi_default_base} autocomplete="off" spellcheck="false" />
+                  <Hint>Requests go to {plain.freellmapi_base || v.freellmapi_default_base}.</Hint>
+                </div>
+              </div>
+            </GroupBox>
+          </div>
+        </Disclosure>
+        <Disclosure class="set-fold" summary="Claude Code">
           {#if cc?.available}
           <GroupBox aria-label="Claude Code">
             <Label as="span" id="set-s-cc-program" tabindex={-1}>Claude Code</Label>
@@ -1169,9 +1194,6 @@
                 <input class="inp" id="cc-path" bind:value={ccPath} oninput={() => (ccTest = null)} placeholder={cc.detected || 'claude.exe or claude.cmd'} autocomplete="off" spellcheck="false" />
                 {#if isDesktop()}<Button size="sm" onclick={browseCc}>Browse</Button>{/if}
               </div>
-            </div>
-            <span></span>
-            <div>
               {#if ccTesting}<Progress label="Testing Claude Code" />{/if}
               {#if ccError && ccErrorAt === 'test'}<Hint tone="error" role="alert">{ccError}</Hint>{/if}
               <div class="frow">
@@ -1197,85 +1219,40 @@
               {#if appv && !appv.frozen}<Disclosure summary="Use Brainamon from Claude Code (MCP)"><Hint>Configure your MCP client to run <code>python -m mcp_local</code> from your Brainamon checkout. Read tools work with Brainamon closed. Job tools (describe, categorize, thumbnails) need Brainamon running, and a job or a note starts only after your click here, unless Run requests without asking is on. The server is local only, has no delete tool, and every write happens inside the app. Full steps: <code>docs/development/MCP.md</code>.</Hint></Disclosure>{/if}
             </div>
           </GroupBox>
+          {:else}
+          <GroupBox aria-label="Claude Code">
+            <Label as="span" id="set-s-cc-program" tabindex={-1}>Claude Code</Label>
+            <div><Hint>{cc ? 'Claude Code is not available in this build.' : 'Could not check Claude Code availability.'}</Hint>{#if !cc}<TextButton onclick={loadCc}>Check again</TextButton>{/if}</div>
+          </GroupBox>
           {/if}
-
-        <GroupBox aria-label="Search">
-          <Label for="m-emb" id="set-s-models-search" tabindex={-1}>Search</Label>
-          <div>
-            <select class="inp" id="m-emb" bind:value={embed}>{#each v.models.embed_providers.filter(p => p.id === 'openai' || p.id === 'freellmapi') as p (p.id)}<option value={p.id}>{p.label}</option>{/each}</select>
-            <Hint>Search by meaning sends library and query text to {embedLabel} for embeddings. Switching keeps your search index.</Hint>
-          </div>
-        </GroupBox>
-
-        <Disclosure id="set-s-ai-advanced" tabindex={-1} summary="Other ways to use AI" ontoggle={e => { advancedOpen = e.currentTarget.open }}>
-          <div class="set-calm">
-            <GroupBox aria-label="FreeLLMAPI">
-              <Label as="span" id="set-s-keys-free" tabindex={-1}>FreeLLMAPI</Label>
-              <div><Hint>A shared free pool. Its server and upstream providers can receive your content; their own terms and charges apply.</Hint></div>
-              {@render keyField('freellmapi', 'FreeLLMAPI key')}
-              <Label for="k-fu">Server address</Label>
-              <div>
-                <input class="inp" id="k-fu" aria-label="FreeLLMAPI server address" bind:value={plain.freellmapi_base} placeholder={v.freellmapi_default_base} autocomplete="off" spellcheck="false" />
-                <Hint>Requests go to {plain.freellmapi_base || v.freellmapi_default_base}.</Hint>
-              </div>
-            </GroupBox>
-            <GroupBox aria-label="Local server">
-              <Label as="span" id="set-s-local" tabindex={-1}>Local server</Label>
-              <div><Hint>Start Ollama, LM Studio or another OpenAI-compatible server first; Brainamon does not install or start it. Then choose Local (OpenAI-compatible) under SET in the Wiskit panel.</Hint></div>
-              <Label for="l-url">Server address</Label>
-              <div>
-                <input class="inp" id="l-url" aria-label="Local server address" bind:value={plain.local_base} placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false" />
-                <Hint>Prompts and context go to {plain.local_base || 'http://localhost:11434/v1'}. A remote address or forwarding server can send them off this PC; its terms and charges apply.</Hint>
-              </div>
-              {@render keyField('local', 'API key')}
-              <Label for="l-mod">Default model</Label>
-              <div><input class="inp" id="l-mod" bind:value={plain.local_model} placeholder="Optional model id" autocomplete="off" spellcheck="false" /></div>
-            </GroupBox>
-          </div>
         </Disclosure>
       {:else}{@render settingsLoading()}{/if}
     </div>{/if}</div>
     <!-- /tab:ai -->
     <!-- tab:imports -->
     <div hidden={cur !== 'imports'}>{#if visited.imports}<div class="set-calm">
-      <GroupBox tone="summary" aria-label="Imports status">
-        <Label as="span">Video tools</Label>
-        <div><Status state={videoStatus.tone}>{videoStatus.text}</Status></div>
-        <Label as="span">Browser tools</Label>
-        <div><Status state={browserStatus.tone}>{browserStatus.text}</Status></div>
-        <Label as="span">Site logins</Label>
-        <div><span>{logins === null ? 'Checking…' : logins ? `${logins} saved` : 'None'}</span></div>
-        <Label as="span">Watch folder</Label>
-        <div><span>{dl.scrape_watch_dir || 'Downloads'}</span></div>
-      </GroupBox>
-      {#if !sectionOwned.video && videoPending}<Hint role="status">Checking video tools…</Hint>
-      {:else if !sectionOwned.video && videoError}<div class="set-anchor" id="set-s-tools-video" tabindex="-1"><Hint tone="error" role="alert">{videoError}</Hint><Button size="sm" onclick={() => loadVideo()}>Retry video tools</Button></div>
-      {:else}<ToolsSettings titleId="set-s-tools-video" lead={!addingLogin} initial={videoTools ?? undefined} initialInstall={videoInstall ?? undefined} onstatus={receiveVideo} onready={ready => { onb.tools = ready }} />{/if}
-      <div class="set-anchor" id="set-s-tools-browser" tabindex="-1">
-        {#if !sectionOwned.browser && browserPending}<Hint role="status">Checking browser tools…</Hint>
-        {:else if !sectionOwned.browser && browserError}<Hint tone="error" role="alert">{browserError}</Hint><Button size="sm" onclick={() => loadBrowser()}>Retry browser tools</Button>
-        {:else}<ImportSetup section="browser" moreId="set-s-browser-more" lead={onb.tools && !addingLogin} initial={browserRuntime ?? undefined} onstatus={receiveBrowser} onready={ready => { onb.browser = ready }} />{/if}
-      </div>
-      <SiteSessions titleId="set-s-dl-logins" oncount={n => { logins = n }} onadding={on => { addingLogin = on }} />
-      {#if v && (dl.yt_dlp_cookies || dl.instagram_cookies)}
-        <Hint>This library still points at cookie files from an earlier version. Save a protected copy above, or press Forget saved access to stop using them. The files themselves are not deleted.</Hint>
+      {#if (!sectionOwned.video && videoPending) || (!sectionOwned.browser && browserPending)}
+        <Hint role="status">Checking import tools…</Hint>
+      {:else}
+        <ToolsSettings titleId="set-s-tools-video" lead={!addingLogin} initial={videoTools ?? undefined} initialInstall={videoInstall ?? undefined} onstatus={receiveVideo} onready={ready => { onb.tools = ready }}>
+          {#snippet layout(videoRow, videoAdvanced)}
+            <ImportSetup section="browser" moreId="set-s-browser-more" lead={onb.tools && !addingLogin} initial={browserRuntime ?? undefined} onstatus={receiveBrowser} onready={ready => { onb.browser = ready }}>
+              {#snippet layout(browserRow, browserAdvanced)}
+                {@render importGroups(videoRow, browserRow, videoAdvanced, browserAdvanced)}
+              {/snippet}
+            </ImportSetup>
+          {/snippet}
+        </ToolsSettings>
       {/if}
-      {#if v}
-        <GroupBox aria-label="Scraper imports">
-          <Label as="span" id="set-s-dl-watch" tabindex={-1}>Scraper imports</Label>
-          <div><Hint>New scraper files saved here are imported while the Scrapers window watches. Empty means your Downloads folder.</Hint></div>
-          <Label for="d-sc">Watch folder</Label>
-          <div><div class="frow"><input class="inp" id="d-sc" bind:value={dl.scrape_watch_dir} placeholder={v.default_watch_dir} autocomplete="off" spellcheck="false" />{#if isDesktop()}<Button size="sm" onclick={() => browse('scrape_watch_dir', 'folder')}>Browse</Button>{/if}</div></div>
-        </GroupBox>
-      {:else}{@render settingsLoading()}{/if}
     </div>{/if}</div>
     <!-- /tab:imports -->
     <!-- tab:obsidian -->
     <div hidden={cur !== 'obsidian'}>{#if visited.obsidian}
       {#if !sectionOwned.obsidian && obsidianPending}<Hint role="status">Checking the vault and knowledge map…</Hint>
       {:else if !sectionOwned.obsidian && obsidianError}<Hint tone="error" role="alert">{obsidianError}</Hint><Button size="sm" onclick={() => loadObsidian()}>Retry vault and map</Button>
-      {:else}<ObsidianSettings sync={{ on: syncStatus.kind === 'done', text: syncStatus.text, tone: syncStatus.tone }} initial={obsidianView ?? undefined} onstatus={receiveObsidian}>
+      {:else}<ObsidianSettings initial={obsidianView ?? undefined} onstatus={receiveObsidian}>
         {#snippet phoneSync()}
+          <h3 class="set-section-title">Phone sync</h3>
           <GroupBox active={!!cloud && (cloud.vault_state === 'starting' || cloud.vault_state === 'syncing' || cloud.vault_state === 'brake')} aria-label="Vault sync with phone">
             <Label as="span" id="set-s-sync-vault" tabindex={-1}>Vault sync with phone<InfoTip label="Conflicts, deletions and skipped files"><span>In a Brainamon vault, the pages Brainamon generates go from PC to phone only; your own files, and anything you add inside the Brainamon folder, go both ways. A classic export's Content Manager folder only goes from PC to phone. If both sides change a file, the PC copy stays and a separate "phone conflict" copy is added. Deleted files go to .trash. Files over 50 MB, plugins, themes and workspace files are skipped.</span><span>A Brainamon vault syncs only while every phone runs the current app; the phone's Settings &gt; Obsidian shows its name. Drop forgets a phone you no longer use. Vault sync can stay off.</span></InfoTip></Label>
             {#if cloud}
@@ -1285,8 +1262,8 @@
                 {#if cloud.vault_state === 'brake'}
                   <div role="alert"><Hint tone="error">{cloud.vault_reason}</Hint><Hint>Sync is paused to prevent a large deletion. Read the reason before you continue.</Hint></div>
                 {:else if cloud.vault_state === 'error' && cloud.vault_reason}<Hint tone="error" role="alert">{cloud.vault_reason}</Hint>{/if}
-                {#if !cloud.vault.folder}<Hint>Syncs the vault with the Android app on the Google account in Backup & phones. Choose a vault above first.</Hint>
-                {:else}<Hint>Syncs {cloud.vault.folder} with the Android app on the Google account in Backup & phones.{cloud.vault_last ? ` Last round ${when(cloud.vault_last)}${cloud.vault_summary ? ` · ${cloud.vault_summary}` : ''}.` : ''}</Hint>{/if}
+                {#if !cloud.vault.folder}<Hint>Syncs the vault with the Android app on the Google account in Backup & recovery. Choose a vault above first.</Hint>
+                {:else}<Hint>Syncs {cloud.vault.folder} with the Android app on the Google account in Backup & recovery.{cloud.vault_last ? ` Last round ${when(cloud.vault_last)}${cloud.vault_summary ? ` · ${cloud.vault_summary}` : ''}.` : ''}</Hint>{/if}
                 {#if !cloud.configured && !cloud.signed_in}<Hint>Needs Google sign-in, which is not set up in this build.</Hint>{/if}
                 {#if vaultGate}<Hint id="set-vault-gate" role="status">{vaultGate}</Hint>{/if}
                 {#if !cloud.vault_devices}<Hint>The phone check is incomplete. Remembered phones can still be dropped.</Hint>{/if}
@@ -1326,9 +1303,9 @@
     {/if}</div>
     <!-- /tab:obsidian -->
     <!-- tab:backup -->
-    <div hidden={cur !== 'backup'}>{#if visited.backup}
+    <div hidden={cur !== 'backup' && cur !== 'phones'}>{#if visited.backup || visited.phones}
       {#if cloud}
-        <BackupPhonesPage {cloud} {sizes} {rec} {recError} {recPending} {sectionRequest} {actionRequest} {cancelRequest} onmodel={receiveBackupModel} loadRec={loadRecoveryStatus} err={cloudErr} run={cloudDo} setOption={cloudOpt} reload={loadCloud} onrecover={openRecover} onform={open => { backupForm = open; if (!open) navigationBlocked = '' }} />
+        <BackupPhonesPage destination={cur === 'phones' ? 'phones' : 'backup'} {cloud} {sizes} {rec} {recError} {recPending} {actionRequest} {cancelRequest} onmodel={receiveBackupModel} loadRec={loadRecoveryStatus} err={cloudErr} run={cloudDo} setOption={cloudOpt} reload={loadCloud} onrecover={openRecover} onform={open => { backupForm = open; if (!open) navigationBlocked = '' }} />
       {:else if cloudError}
         <div class="set-calm"><Hint tone="error" role="alert">Could not load the cloud settings: {cloudError}</Hint><div class="frow"><Button size="sm" onclick={() => loadCloud()}>Retry</Button></div></div>
       {:else}
@@ -1337,9 +1314,11 @@
     {/if}</div>
     <!-- /tab:backup -->
   </div>
+  </div>
 </WinBody>
   </div>
 </div>
+{#if dirty.length || fromSetup || saveError}
 <WinFoot>
   {#snippet start()}
     {#if dirty.length}<small class="set-foot-note" role="status">Not saved yet: {dirtyNames.join(', ')}.</small>
@@ -1349,8 +1328,7 @@
   {/snippet}
   {#if dirty.length}
     <Button disabled={busy} onclick={discard}>Discard</Button>
-    <Button variant={cur === 'ai' && primaryKey ? 'default' : 'pri'} keep disabled={busy} onclick={save}>{busy ? 'Saving…' : 'Save'}</Button>
-  {:else}
-    <Button variant={bodyPrimary || (cur === 'backup' && backupForm) ? 'default' : 'pri'} onclick={close}>Done</Button>
+    <Button variant={cur === 'ai' && primaryKey ? 'default' : 'pri'} keep disabled={busy} onclick={save}>{busy ? 'Saving…' : 'Save changes'}</Button>
   {/if}
 </WinFoot>
+{/if}

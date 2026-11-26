@@ -16,12 +16,16 @@ import { openWin, wins } from './windows.svelte'
 
 export const ck = $state({ lamp: 'off' as 'g' | 'a' | 'off', detail: 'yt-dlp cookies: checking…' })
 
-export function openImport() { openWin({ id: 'import', title: 'Import CSV or JSON', code: 'IMP-07', w: 600, body: ImportWin }) }
-export function openScrapers() { openWin({ id: 'scrapers', title: 'Scrapers', code: 'SCR-08', w: 700, body: ScrapersWin }) }
+export function openImport() { openImportRecovery() }
+export function openImportRecovery(recovery?: { file: string; folder: string; saved: boolean }) {
+  openWin({ id: 'import', title: 'Import CSV or JSON', code: 'IMP-07', w: 600, body: ImportWin, props: { recovery } })
+}
+export function openScrapers() { openScrapersFor('') }
 // the first run's start action (onboarding.svelte.ts runStart): Scrapers with one site's guide on top
-export function openScrapersFor(site: string) { openWin({ id: 'scrapers', title: 'Scrapers', code: 'SCR-08', w: 700, body: ScrapersWin, props: { focus: site } }) }
+export function openScrapersFor(site: string) { openWin({ id: 'scrapers', title: 'Scrapers', code: 'SCR-08', w: 1000, cls: 'scrapers-win', body: ScrapersWin, props: { focus: site } }) }
 export function openExport(tab = 0) { openWin({ id: 'export', title: 'Export', code: 'EXP-09', w: 660, body: ExportWin, props: { tab } }) }
-export type SettingsTab = 'overview' | 'general' | 'ai' | 'imports' | 'backup' | 'phone' | 'keys' | 'models' | 'local' | 'claude-code' | 'downloads' | 'tools' | 'sync' | 'app' | 'license' | 'obsidian'
+import type { SettingsTab } from './settings-navigation'
+export type { SettingsTab } from './settings-navigation'
 export function openSettings(tab: SettingsTab = 'overview', section = '') {
   const existing = wins.find(w => w.id === 'settings')
   if (existing) {
@@ -29,7 +33,7 @@ export function openSettings(tab: SettingsTab = 'overview', section = '') {
     wins.splice(wins.indexOf(existing), 1); wins.push(existing)
     return
   }
-  openWin({ id: 'settings', title: 'Settings', code: 'SET-10', w: 920, cls: 'set-win', body: SettingsWin, props: { tab, section } })
+  openWin({ id: 'settings', title: 'Settings', code: 'SET-10', w: 1354, cls: 'set-win', closeLabel: 'Done', body: SettingsWin, props: { tab, section } })
 }
 export function openVideoTools() { openWin({ id: 'vt', title: 'Video Tools', code: 'VID-12', w: 660, body: VideoToolsWin }) }
 

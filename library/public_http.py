@@ -113,8 +113,8 @@ class _Proxy(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def downloader(args, url):
-    """Confine native yt-dlp requests; its unconstrained ffprobe/ffmpeg children stay disabled."""
+def public_proxy(url):
+    """A loopback proxy that connects only to validated public addresses."""
     if not http_url(url):
         raise SecurityRefusal('A valid HTTP(S) URL is required.')
     u = urlsplit(url)
@@ -125,14 +125,20 @@ def downloader(args, url):
     thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .1}, daemon=True)
     thread.start()
     try:
-        delimiter = args.index('--')
-        with tempfile.TemporaryDirectory(prefix='brainamon-downloader-') as folder:
-            yield args[:delimiter] + ['--proxy', f'http://127.0.0.1:{server.server_port}', '--downloader', 'native', '--hls-prefer-native', '--no-plugin-dirs',
-                '--ffmpeg-location', folder, '--fixup', 'never', '--convert-thumbnails', 'none',
-                '--match-filter', '!is_live',
-                '--format', 'b[protocol^=http]/b[protocol=m3u8_native]'] + args[delimiter:]
+        yield f'http://127.0.0.1:{server.server_port}'
     finally:
         server.stopping.set()
         server.shutdown()
         server.server_close()
         thread.join(2)
+
+
+@contextmanager
+def downloader(args, url):
+    """Confine native yt-dlp requests; its unconstrained ffprobe/ffmpeg children stay disabled."""
+    delimiter = args.index('--')
+    with public_proxy(url) as proxy, tempfile.TemporaryDirectory(prefix='brainamon-downloader-') as folder:
+        yield args[:delimiter] + ['--proxy', proxy, '--downloader', 'native', '--hls-prefer-native', '--no-plugin-dirs',
+            '--ffmpeg-location', folder, '--fixup', 'never', '--convert-thumbnails', 'none',
+            '--match-filter', '!is_live',
+            '--format', 'b[protocol^=http]/b[protocol=m3u8_native]'] + args[delimiter:]

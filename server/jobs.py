@@ -128,6 +128,7 @@ class Job:
     ok_ids: list = field(default_factory=list)
     stopping: bool = False
     emit: Callable[[str, Any], None] = lambda kind, data: None   # set by JobManager: publish an SSE event
+    video_url: str = ''                         # single-video import with its Analyze job
 
     def step(self, item_id: int, text: str) -> None:
         """Report a step of the current item (the Qt step_update), for the progress window."""
@@ -137,6 +138,8 @@ class Job:
 
     def snapshot(self) -> dict:
         out = {k: getattr(self, k) for k in SNAPSHOT_KEYS}
+        if self.video_url and self.ids:
+            out['item_id'] = self.ids[0]
         if self.kind == 'analyze' and 'opts' in self.ctx:
             from server.job_kinds import ANALYZE_DEFAULTS
             # A joining phone keeps the actual options for Retry; never publish provider credentials or arbitrary opts.
@@ -189,18 +192,19 @@ class JobManager:
         self.hub.publish('job', self.snapshot())
 
     # ── preview + start ──────────────────────────────────────────────────────
-    def preview(self, kind_key: str, ids: list, force: bool, opts: dict | None = None) -> dict:
+    def preview(self, kind_key: str, ids: list, force: bool, opts: dict | None = None, *, video_url='') -> dict:
         """What a start would do, without starting: the confirm window's numbers."""
         kind = self._kind(kind_key)
-        probe = Job(id=0, kind=kind.key, label=kind.label, ids=list(ids), force=force, opts=opts or {})
+        probe = Job(id=0, kind=kind.key, label=kind.label, ids=list(ids), force=force, opts=opts or {}, video_url=video_url)
         items = self.writer.call(lambda db: kind.prepare(db, probe))
         for fn in self.on_prepare:
             fn(kind.key)
-        return {'kind': kind.key, 'label': kind.label, 'count': len(items), 'asked': len(ids),
-                'force': force, **{k: v for k, v in probe.ctx.items() if k in ('provider', 'model', 'key', 'plan')}}
+        return {'kind': kind.key, 'label': kind.label, 'count': len(items), 'asked': 1 if video_url else len(ids),
+                'force': force, **{k: v for k, v in probe.ctx.items()
+                                   if k in ('provider', 'model', 'key', 'plan', 'item_id', 'report_exists')}}
 
     def start(self, kind_key: str, ids: list, force: bool = False, opts: dict | None = None,
-              auto: bool = False) -> dict:
+              auto: bool = False, *, video_url='') -> dict:
         kind = self._kind(kind_key)
         if kind.ai and not entitlements.feature_enabled('ai'):
             raise JobError('AI features are not available on your current plan.')
@@ -208,7 +212,7 @@ class JobManager:
             if self._closing:
                 raise Busy('App is restarting for an update.')
             cur = self.current
-            if cur is not None and not (kind.join and cur.kind == kind.key and not cur.stopping):
+            if cur is not None and (video_url or cur.video_url or not (kind.join and cur.kind == kind.key and not cur.stopping)):
                 raise Busy(f'One job at a time: {cur.label} is running')
         if cur is not None:
             return self.extend(cur, kind, ids, force)
@@ -219,7 +223,7 @@ class JobManager:
                 raise Busy(f'One job at a time: {self.current.label} is running')
             self._seq += 1
             job = Job(id=self._seq, kind=kind.key, label=kind.label, ids=[int(i) for i in ids],
-                      force=force, opts=opts or {}, auto=auto)
+                      force=force, opts=opts or {}, auto=auto, video_url=video_url)
             self.current = job            # reserve the line before the slow prepare
         try:
             job.items = self.writer.call(lambda db: kind.prepare(db, job))
@@ -236,9 +240,13 @@ class JobManager:
         if not job.items:
             with self._lock:
                 self.current = None
+            if video_url and job.ctx.get('report_exists'):
+                return {'item_id': job.ctx['item_id'], 'report_exists': True}
             raise JobError(job.ctx.get('empty_msg') or f'Nothing to do for {kind.label}.')
         job.emit = self.hub.publish
         job.ids = [it['id'] for it in job.items]
+        if video_url:
+            self.hub.publish('items_changed', {'ids': job.ids})
         job.total = len(job.items)
         job.status = {it['id']: {'state': 'queued', 'title': _title(it)} for it in job.items}
         job.t0 = time.time()
@@ -296,11 +304,26 @@ class JobManager:
         p = self.preview(kind_key, ids, False)
         if not p['count']:
             raise JobError('Nothing to do: every one of these items already has this step done.')
+        return self._ask_job(kind_key, ids, source, p)
+
+    def ask_video_report(self, url: str, source: str) -> dict:
+        from core.urls import youtube_video_id
+        vid = youtube_video_id(url)
+        if not vid:
+            raise JobError('Give a link to one YouTube video or Short.')
+        url = 'https://www.youtube.com/watch?v=' + vid
+        p = self.preview('analyze', [], False, video_url=url)
+        if p.get('report_exists'):
+            return {'state': 'ready', 'item_id': p['item_id']}
+        ids = [p['item_id']] if 'item_id' in p else []
+        return self._ask_job('analyze', ids, source, p, video_url=url)
+
+    def _ask_job(self, kind_key, ids, source, p, **details):
         with self._lock:
             self._check_free()
             self._req_seq += 1
             self.request = {'id': self._req_seq, 'type': 'job', 'kind': kind_key, 'ids': ids,
-                            'source': str(source)[:40], 'preview': p, 'state': 'pending', 't0': time.time()}
+                            'source': str(source)[:40], 'preview': p, 'state': 'pending', 't0': time.time(), **details}
             view = dict(self.request)
         app_console.emit('log', f"{view['source']} asks: {p['label']} {p['count']} item(s); waiting for a click in the app")
         self.hub.publish('job', self.snapshot())
@@ -554,6 +577,8 @@ class JobManager:
                     moved = self._set_category(req)
                 elif req.get('type') == 'category_batch':
                     moved = self._set_categories(req)
+                elif req.get('video_url'):
+                    started = self.start('analyze', [], video_url=req['video_url'])
                 else:
                     started = self.start(req['kind'], req['ids'], force=False)
             except Exception:
@@ -562,6 +587,9 @@ class JobManager:
                 raise
             with self._lock:
                 self.request['state'] = 'approved'
+                if req.get('video_url'):
+                    self.request['ids'] = [started['item_id']]
+                    self.request['report_exists'] = bool(started.get('report_exists'))
                 if canvas is not None:
                     self.request['result'] = canvas    # job_status shows what was made
         app_console.emit('log', f"{r['source']} request #{r['id']}: {'approved' if approve else 'declined'} "
@@ -570,7 +598,9 @@ class JobManager:
             self.hub.publish('canvas_changed', {'id': canvas['canvas_id'], 'rev': canvas['rev'], 'count': canvas['count']})
         self.hub.publish('job', self.snapshot())
         if auto and approve:
-            if moved is not None:
+            if started and started.get('report_exists'):
+                done = f"Found the existing report for item {started['item_id']}"
+            elif moved is not None:
                 done = f"Moved {moved} item(s) to {req['category']}"
             else:
                 done = f'Saved the note {saved}' if saved else f"Started {started['label']}: {started['total']} item(s)"

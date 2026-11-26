@@ -90,14 +90,17 @@ export class DesktopSource implements MobileSource {
   async renameMyNoteCategory(from: string, to: string) {
     return (await api.post<{ categories: string[] }>('/api/my-notes/categories/rename', { from, to })).categories
   }
-  async readFile(f: Picked, how: 'digest' | 'describe') {
+  async readFile(f: Picked, how: 'digest' | 'describe', onStep?: (step: 'wait' | 'got', info?: string) => void) {
     if (f.kind === 'text') return decodeText(f.data)
+    onStep?.('wait')
     const r = await fetch(`/api/filing/read?name=${encodeURIComponent(f.name)}&how=${how}`, {
       method: 'POST', headers: { 'X-CM': '1' }, body: Uint8Array.from(atob(f.data), c => c.charCodeAt(0)),
     })
     const d = await r.json().catch(() => ({}))
     if (!r.ok) throw new Error(d.detail || r.statusText)
-    return String(d.text || '')
+    const text = String(d.text || '')
+    onStep?.('got', String(text.length))
+    return text
   }
 
   canvases() { return api.get<CanvasRow[]>('/api/canvases') }

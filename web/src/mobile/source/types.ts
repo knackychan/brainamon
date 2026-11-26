@@ -16,6 +16,7 @@ import type { CanvasPreview } from '../../lib/job-requests'
 import type { ToolsUndo } from '../tools'
 
 export type Row = LibraryRow & { uid?: string }
+export type ReadStep = 'wait' | 'got'
 export type { Category, NoteRow, OpenNote, MyNote, CanvasDoc, CanvasRow }
 export interface CanvasDraftContext {
   opId: string; canvasId: string; at: number; base: CanvasDocument | null
@@ -110,7 +111,9 @@ export interface MobileSource {
   // Add a picture or file (projects/wiskit-files plan 04): its text, nothing kept. A picture is
   // transcribed (digest) or described; a PDF or text file is read. The desktop reads it on the PC
   // (POST /api/filing/read); the mirror with the phone's own key
-  readFile(f: Picked, how: 'digest' | 'describe'): Promise<string>
+  // `onStep` reports where the read stands ('wait': the file went out, `info` names who reads it; 'got': the answer
+  // arrived, `info` is its length) so the screen can show it is still working
+  readFile(f: Picked, how: 'digest' | 'describe', onStep?: (step: ReadStep, info?: string) => void): Promise<string>
   syncVault?(force?: boolean, progress?: VaultEnv['progress'], signal?: { aborted: boolean }, words?: (key: string, params?: Record<string, unknown>) => string): Promise<VaultResult>
   vaultPc?(): Promise<PcStatus | null>
   // Remove old Brainamon pages (spec 1b decision 3): what is left of the classic Content Manager/ folder goes

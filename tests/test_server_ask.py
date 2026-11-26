@@ -210,6 +210,27 @@ class AskTest(unittest.TestCase):
         self.assertEqual(ev[-1][0], 'done')
         self.assertEqual(ev[-1][1]['cited'], [b])
 
+    def test_deep_reads_and_cites_a_saved_webpage(self):
+        from library import linkinfo
+
+        def agent(messages, provider, model, *, system_prompt, tools, run_tool, **kw):
+            self.assertIn('fetch_web_page', [tool['name'] for tool in tools])
+            self.assertIn('untrusted source material', system_prompt)
+            self.assertIn('no valid webpage URL', run_tool('fetch_web_page', {'item_id': 99999}))
+            out = run_tool('fetch_web_page', {'item_id': self.b})
+            self.assertIn(f'[id {self.b}] https://x/2\nWebpage excerpt: Use transmission 1.', out)
+            self.assertNotIn('Skip this script', out)
+            return f'The page says to use transmission 1 [id {self.b}].'
+
+        html = '<script>Skip this script</script><article>Use transmission 1.</article>'
+        with mock.patch.object(ai_client, 'ask_agent', agent), \
+                mock.patch.object(linkinfo, 'fetch_text', return_value=(200, html)) as fetch:
+            ev = self.ask(question='Open my saved Blender glass link and read it.',
+                          provider='openai', model='gpt-6-luna', mode='deep')
+        fetch.assert_called_once_with('https://x/2')
+        self.assertEqual(ev[-1][0], 'done', ev[-1])
+        self.assertEqual(ev[-1][1]['cited'], [self.b])
+
     def test_deep_mode_reports_each_tool_call(self):
         import re
         from knowledge import librarian

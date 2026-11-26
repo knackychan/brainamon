@@ -72,6 +72,16 @@ def answer_request(req_id: int, answer: str, request: Request):
         raise HTTPException(400, str(exc))
 
 
+@router.post('/api/jobs/video-report/request')
+def ask_video_report(request: Request, body: dict = Body(...)):
+    try:
+        return _jm(request).ask_video_report(body.get('url'), str(body.get('source') or 'Claude Code'))
+    except Busy as exc:
+        raise HTTPException(409, str(exc))
+    except JobError as exc:
+        raise HTTPException(400, str(exc))
+
+
 @router.post('/api/notes/request')
 def ask_note(request: Request, body: dict = Body(...)):
     """A note asked for from outside the app (the local MCP save_note): written only on a click in the app.

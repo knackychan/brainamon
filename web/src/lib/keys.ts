@@ -22,14 +22,17 @@ export function onEsc(fn: () => boolean): () => void {
   return () => { const i = escSteps.indexOf(fn); if (i >= 0) escSteps.splice(i, 1) }
 }
 
-const FOCUSABLE = 'button:not([disabled]):not([hidden]),[href],input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])'
+const FOCUSABLE = 'button,[href],input:not([type="hidden"]),select,textarea,summary,[tabindex]'
 
 function trapTab(e: KeyboardEvent): boolean {
   const w = topWin()
   if (!w || e.key !== 'Tab') return false
   const el = document.querySelector<HTMLElement>(`.cw[data-n="${w.n}"]`)
   if (!el) return false
-  const f = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(x => x.offsetParent !== null || x === document.activeElement)
+  const f = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(x => {
+    return x.tabIndex >= 0 && !x.matches(':disabled') && x.getClientRects().length > 0 &&
+      !x.closest('[hidden],[inert],details:not([open]) > :not(summary)')
+  })
   if (!f.length) return false
   const a = f[0], z = f[f.length - 1]
   if (!el.contains(document.activeElement)) { a.focus(); return true }

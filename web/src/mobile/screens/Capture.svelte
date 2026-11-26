@@ -41,6 +41,7 @@
   import MInfo from '../ui/MInfo.svelte'
   import MKey from '../ui/MKey.svelte'
   import MPicker from '../ui/MPicker.svelte'
+  import MRunBar from '../ui/MRunBar.svelte'
   import MTextButton from '../ui/MTextButton.svelte'
   import ShellIcon from '../ShellIcon.svelte'
 
@@ -161,6 +162,24 @@
     describe: { name: t('processing.action.describe.label'), says: t('capture.attachment.describeSays') },
     ask: { name: t('shell.askWiskitLabel'), says: t('capture.attachment.askSays') },
   }
+  // Read text / Describe in progress: each step with the seconds it began at, a tick every second so the line shows the
+  // work is alive, and a hint once it runs long (a big picture or PDF can take a minute)
+  type Run = { start: number; steps: { text: string; sec: number; done: boolean }[] }
+  let run = $state<Run | null>(null)
+  let tickAt = $state(Date.now())
+  const secs = $derived(run ? Math.max(0, Math.round((tickAt - run.start) / 1000)) : 0)
+  $effect(() => {
+    if (!run) return
+    tickAt = Date.now()
+    const id = setInterval(() => { tickAt = Date.now() }, 1000)
+    return () => clearInterval(id)
+  })
+  function step(text: string) {
+    if (!run) return
+    const sec = Math.round((Date.now() - run.start) / 1000)
+    run.steps = [...run.steps.map(s => ({ ...s, done: true })), { text, sec, done: false }]
+  }
+  const sizeText = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
   let sure = $state<Act | ''>('')
   let quick: HTMLElement | undefined = $state()
   let goBtn: HTMLButtonElement | HTMLAnchorElement | undefined = $state()
@@ -206,7 +225,9 @@
     if (!ready || saved) return
     const { made: _made, ...content } = s
     const signature = JSON.stringify({ ...content, pic: s.pic ? { name: s.pic.name, type: s.pic.type } : null })
-    const blob = s.pic?.blob ?? null
+    // the live blob, not the snapshot's copy: a snapshot clones a Blob each time, which would count every run of this
+    // effect (a saved note's `made`, say) as an edit and keep the saved draft from being dropped
+    const blob = d.pic?.blob ?? null
     if (signature !== lastDraftSignature || blob !== lastDraftBlob) {
       lastDraftSignature = signature; lastDraftBlob = blob; draftEdited(s.id)
     }
@@ -379,13 +400,20 @@
     const done = beginLanguageWork()
     busy = picKind(p) !== 'image' ? t('capture.attachment.readingFile', { name: p.name }) : how === 'digest' ? t('capture.attachment.readingImage') : t('capture.attachment.describing')
     err = ''
+    run = { start: Date.now(), steps: [] }
+    step(t('capture.progress.prepare', { name: p.name, size: sizeText(p.blob.size) }))
     try {
-      const text = await source.readFile(await toPicked(p.blob, p.name, p.type), how)
+      const picked = await toPicked(p.blob, p.name, p.type)
+      const text = await source.readFile(picked, how, (phase, info) => {
+        if (phase === 'wait') step(t(source.kind === 'desktop' ? 'capture.progress.waitPc' : 'capture.progress.waitAi', { model: info ?? '' }))
+        else step(t('capture.progress.got', { n: info ?? '0' }))
+      })
+      step(t('capture.progress.adding'))
       if (!alive || d.id !== id || d.pic !== p) { retainRead(id, p.name, text, how); return }
       d.text = joinText(d.text, text)
       d.read = how
       picNote = t('capture.attachment.textAdded')
-    } catch (e) { err = t('capture.attachment.failed', { message: captureError(e) }) } finally { busy = ''; done() }
+    } catch (e) { err = t('capture.attachment.failed', { message: captureError(e) }) } finally { busy = ''; run = null; done() }
   }
   function useRecoveredRead(result: typeof cap.recoveredReads[number]) {
     d.text = joinText(d.text, result.text)
@@ -490,6 +518,20 @@
   const peek = (x: Draft) => (x.text.trim() || x.pic?.name || x.comment.trim() || t('capture.draft.empty')).replace(/\s+/g, ' ').slice(0, 34)
 </script>
 
+<!-- the step log of a read: a meter over the steps, the seconds so far, then each step with the second it began at -->
+{#snippet working()}
+  {#if run}
+    {@const last = run.steps[run.steps.length - 1]}
+    <div class="m-cap-run">
+      <MRunBar lead={last?.text ?? ''} right={t('capture.progress.seconds', { s: secs })} total={4} done={run.steps.filter(s => s.done).length} run label={t('capture.progress.label')} />
+      <ol class="m-cap-steplog" aria-label={t('capture.progress.label')}>
+        {#each run.steps as s, i (i)}<li class:done={s.done}><span aria-hidden="true">{s.done ? '✓' : '…'}</span><span>{s.text}</span><small>{t('capture.progress.seconds', { s: `+${s.sec}` })}</small></li>{/each}
+      </ol>
+      {#if secs >= 15}<MHint as="p" role="status">{t('capture.progress.slow')}</MHint>{/if}
+    </div>
+  {/if}
+{/snippet}
+
 <!-- an attachment's actions and their confirm line: all of them on the draft, Read text and Describe on the recap -->
 {#snippet acts(onRecap: boolean)}
   {@const img = picKind(d.pic) === 'image'}
@@ -510,6 +552,7 @@
       </div>
     </div>
   {/if}
+  {@render working()}
 {/snippet}
 
 <div class="m-cap-screen">

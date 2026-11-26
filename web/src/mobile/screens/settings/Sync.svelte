@@ -46,13 +46,13 @@
     {:else if gated || (st && ['attention', 'failed'].includes(kindOf(st, backup.error)))}<MButton as="a" shape="pill" href="#/backup">{t('backup.group.title')}<ShellIcon name="down" /></MButton>{/if}
   </MStatus>
   <div class="m-settings-chips">
-    <MKey size="mid" wide disabled={gated || nativeRetry.busy || (busy && !nativeSync.retryable) || syncPaused()} onclick={() => nativeSync.retryable ? retryNativeSync() : syncNow()}><ShellIcon name="sync" />{t(nativeSync.retryable ? 'settings.sync.native.retryNow' : 'shell.sync.now')}</MKey>
+    <MKey size="mid" wide disabled={gated || nativeRetry.busy || (busy && !nativeSync.retryable) || syncPaused()} onclick={() => nativeSync.retryable ? retryNativeSync() : syncNow(true)}><ShellIcon name="sync" />{t(nativeSync.retryable ? 'settings.sync.native.retryNow' : 'shell.sync.now')}</MKey>
     <MKey size="mid" wide disabled={network.pausePending} onclick={() => setSyncPaused(network.pauseFailed || !network.manualPause)}><ShellIcon name={network.manualPause ? 'play' : 'pause'} />{network.pausePending ? t('settings.sync.savingPolicy') : network.pauseFailed ? t('common.retry') : t(network.manualPause ? 'shell.sync.resume' : 'shell.sync.pause')}</MKey>
   </div>
   {#if nativeRetry.error}<MHint role="alert">{nativeRetry.error}</MHint>{/if}
   {#if nativeSync.supported && phone.pend.unsent}<MHint>{t('settings.sync.native.pending', { n: phone.pend.unsent })}</MHint>{/if}
   {#if gated}<MHint>{t('backup.warning.localTask')}</MHint>{/if}
-  <SettingsProgress />
+  {#if backup.task}<SettingsProgress />{/if}
   {#if phone.sync?.end}<MHint role="status">{phone.sync.msg}</MHint>{/if}
   <MCard title={t('settings.sync.activity')}>
     {#each lanes as l (l.key)}
@@ -60,15 +60,15 @@
         <MRow wrap title={l.name} desc={l.text}>
           <span class="m-step-tag">{lampLabel(l.tag)}</span>
           {#if l.key === 'vault'}
-            {#if vault.opts.on && (vault.busy || vault.stopping)}<MTextButton onclick={() => setVaultOn(false)} disabled={vault.stopping}>{vault.stopping ? t('settings.sync.stopping') : t('settings.sync.stop')}</MTextButton>
-            {:else if vault.opts.on}<MButton size="sm" onclick={() => runVault()} disabled={gated || vault.queued || !drive.ok || syncPaused()}>{vault.queued ? t('settings.sync.queued') : t('shell.sync.now')}</MButton>
+            {#if vault.opts.on && (vault.busy || vault.queued || vault.stopping || l.tag === 'running')}<MTextButton onclick={() => setVaultOn(false)} disabled={vault.saving || vault.stopping}>{vault.stopping ? t('settings.sync.stopping') : t('settings.sync.stop')}</MTextButton>
+            {:else if vault.opts.on}<MButton size="sm" onclick={() => runVault()} disabled={gated || vault.saving || vault.queued || !drive.ok || syncPaused()}>{vault.queued ? t('settings.sync.queued') : t('shell.sync.now')}</MButton>
             {:else}<MButton as="a" size="sm" href="#/more/obsidian">{vault.opts.uri ? t('settings.sync.start') : t('settings.sync.folder')}</MButton>{/if}
           {/if}
         </MRow>
         {#if l.files}
           <MHint>{t('backup.vault.verified', l.files)}</MHint>
         {/if}
-        {#if l.active && (l.pct !== null || l.tag === 'running')}<MRunBar lead={l.text} right={l.pct === null ? '…' : `${l.pct}%`} total={100} done={l.pct ?? 0} indeterminate={l.pct === null} run={l.tag === 'running'} label={t('settings.sync.progress', { name: l.name })} />{/if}
+        {#if l.active && !(backup.task && l.key === 'drive') && (l.pct !== null || l.tag === 'running')}<MRunBar lead={l.text} right={l.pct === null ? '…' : `${l.pct}%`} total={100} done={l.pct ?? 0} indeterminate={l.pct === null} run={l.tag === 'running'} label={t('settings.sync.progress', { name: l.name })} />{/if}
       </div>
     {/each}
   </MCard>

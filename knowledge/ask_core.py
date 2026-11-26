@@ -458,7 +458,7 @@ def deep_answer(db_path, provider, model_id, system_prompt, history, question, *
         lib = librarian.Librarian(ro, item_index, aux, embed_one, propose_fn=propose,
                                   category_fn=propose_category, category_batch_fn=propose_categories,
                                   canvas_fn=propose_canvas, budget=budget,
-                                  should_stop=should_stop, deadline=research_deadline)
+                                  should_stop=should_stop, deadline=research_deadline, web=mode == 'deep')
         if starting_turn:
             lib.chars = starting_turn['context_chars']
             lib.evidence.update(r['id'] for r in starting_turn['sources'])
@@ -472,6 +472,9 @@ def deep_answer(db_path, provider, model_id, system_prompt, history, question, *
                                         orientation=lib.orientation(question))
             messages = list(history) + [{'role': 'user', 'content': content}]
         tools = librarian.TOOLS + (librarian.PROPOSE_TOOLS if propose else [])
+        if mode == 'deep':
+            tools = tools + librarian.WEB_TOOLS
+            system_prompt += '\n\n' + librarian.PROMPTS['web_instructions']
         if propose_category or propose_categories:
             tools = tools + [t for t in librarian.CATEGORY_TOOLS
                              if (t['name'] == 'propose_category' and propose_category)

@@ -114,7 +114,7 @@ class YoutubeScraperBrowserTest(unittest.TestCase):
         from playwright.sync_api import expect
         from core import config, site_sessions
         from core.db import Database
-        from library import youtube_playlist, ytdlp
+        from library import importers, youtube_playlist, ytdlp
         from server.app import create_app
         from server.jobs import JobManager
 
@@ -154,19 +154,24 @@ class YoutubeScraperBrowserTest(unittest.TestCase):
                     page.get_by_role('button', name='File', exact=True).click()
                     page.get_by_role('menuitem', name='Scrapers', exact=False).click()
                     dialog = page.get_by_role('dialog', name='Scrapers', exact=True)
-                    dialog.get_by_role('button', name='YouTube', exact=True).click()
-                    link = dialog.get_by_label('Playlist link', exact=True)
+                    dialog.get_by_role('radio', name='YouTube', exact=True).check()
+                    expect(dialog.get_by_role('radio', name='Playlist link', exact=True)).to_be_checked()
+                    link = dialog.get_by_role('textbox', name='Playlist link', exact=True)
                     submit = dialog.get_by_role('button', name='Import playlist', exact=True)
+                    expect(link).to_be_visible()
                     expect(submit).to_be_disabled()
                     link.fill('https://example.com/playlist')
                     link.press('Enter')
-                    expect(dialog.locator('.tlog')).to_contain_text('Paste a YouTube playlist link')
+                    expect(dialog.get_by_text('Paste one YouTube playlist or watch link', exact=False)).to_be_visible()
                     self.assertFalse(read.called)
                     link.fill('https://www.youtube.com/playlist?list=PLtest')
                     submit.click()
-                    expect(dialog.locator('.tlog')).to_contain_text('imported 1 new videos')
+                    expect(dialog.locator('.mo-tray-count').first).to_have_text('1')
+                    dialog.get_by_role('button', name='Start another import').click()
+                    expect(submit, dialog.locator('.display').inner_text()).to_be_enabled()
                     submit.click()
-                    expect(dialog.locator('.tlog')).to_contain_text('skipped 1 duplicates')
+                    expect(dialog.get_by_text('1 was already in your library.', exact=True)).to_be_visible()
+                    dialog.get_by_role('button', name='Start another import').click()
 
                     def slow(*args, should_stop, progress, **kwargs):
                         progress(3)
@@ -177,16 +182,36 @@ class YoutubeScraperBrowserTest(unittest.TestCase):
 
                     read.side_effect = slow
                     submit.click()
-                    expect(dialog.get_by_role('status').filter(has_text='Read 3 video links')).to_be_visible()
+                    expect(dialog.get_by_role('heading', name='3 video links read')).to_be_visible()
                     screenshots = ROOT / 'build/youtube-review'
                     screenshots.mkdir(parents=True, exist_ok=True)
                     dialog.screenshot(path=str(screenshots / 'playlist-import.png'))
                     page.set_viewport_size({'width': 720, 'height': 800})
                     self.assertTrue(dialog.evaluate('el => el.scrollWidth <= el.clientWidth + 1'))
                     dialog.get_by_role('button', name='Stop playlist import').click()
-                    expect(submit).to_be_enabled()
+                    expect(dialog.get_by_role('heading', name='Playlist import stopped')).to_be_visible()
                     self.assertEqual(app.state.jobs.last.state, 'stopped')
                     self.assertEqual(app.state.writer.call(lambda db: db.conn.execute('SELECT COUNT(*) FROM items').fetchone()[0]), 1)
+                    self.assertEqual(len(list((root / 'data/scrapes').glob('*.csv'))), 2)
+
+                    read.side_effect = None
+                    read.return_value = [{'url': 'https://www.youtube.com/watch?v=12345678901',
+                                          'description': 'Synthetic recovery video', 'type': 'Video'}]
+                    dialog.get_by_role('button', name='Start another import').click()
+                    with mock.patch.object(importers, 'import_csv', side_effect=RuntimeError('Fixture import failed')):
+                        submit.click()
+                        expect(dialog.get_by_role('heading', name='Import ended with an error')).to_be_visible()
+                    result = dialog.get_by_role('region', name='Playlist result').filter(has_text='CSV import failed')
+                    newest = max((root / 'data/scrapes').glob('*.csv'), key=lambda p: p.stat().st_mtime_ns)
+                    expect(result).to_contain_text(newest.name)
+                    self.assertIn('12345678901', newest.read_text(encoding='utf-8'))
+                    result.get_by_role('button', name='Choose CSV to retry').click()
+                    importer = page.get_by_role('dialog', name='Import CSV or JSON')
+                    expect(importer.get_by_role('button', name=newest.name, exact=False)).to_have_attribute('aria-pressed', 'true')
+                    importer.get_by_role('button', name='Import', exact=True).click()
+                    expect(importer).to_have_count(0)
+                    self.assertTrue(newest.is_file())
+                    self.assertEqual(app.state.writer.call(lambda db: db.conn.execute('SELECT COUNT(*) FROM items').fetchone()[0]), 2)
                     self.assertEqual(errors, [])
                 finally:
                     page.close()

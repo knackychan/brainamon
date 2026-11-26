@@ -21,7 +21,8 @@ const modules = {
       canvas: live.jobs.request?.type === 'canvas_proposal' ? { canvas_id: 'c1', name: 'Morning', added: 2, moved: 0 } : null }
   }, async put(url, body) { puts.push([url, body]) } } },
   './events.svelte': { live, on: (event, fn) => handlers.set(event, fn) },
-  './jobs': { KINDS: { describe: { label: 'Describe', name: 'Describe', ai: true, cost: 0.004 } },
+  './jobs': { KINDS: { describe: { label: 'Describe', name: 'Describe', ai: true, cost: 0.004 },
+    analyze: { label: 'Analyze videos', name: 'Analyze', ai: true, cost: 0.03 } },
     plural: (n, word) => `${n} ${word}${n === 1 ? '' : 's'}` },
   './ui.svelte': { toast() {} },
   './windows.svelte': { openWin: spec => { windows.push(spec); return spec }, closeWin },
@@ -45,6 +46,8 @@ const emit = (r, event = 'job') => {
 const requests = [
   { kind: 'describe', ids: [1], preview: { count: 1 } }, // legacy job request without type
   { type: 'job', kind: 'describe', ids: [1], preview: { count: 1 } },
+  { type: 'job', kind: 'analyze', ids: [], video_url: 'https://youtu.be/1BzzdY-nK9A',
+    preview: { count: 1, provider: 'fixture', model: 'fixture-model' } },
   { type: 'note', topic: 'Design notes', excerpt: 'A note', chars: 6, sources: [1] },
   { type: 'note', topic: 'Design notes', excerpt: 'A note', chars: 6, sources: [], file: 'design.md' },
   { type: 'category', ids: [1], category: 'DESIGN', from: { INTERESTING: 1 }, sample: [{ id: 1, title: 'Design' }] },
@@ -60,6 +63,11 @@ for (const shape of requests) {
     emit(request, 'hello')
     assert.equal(windows.length, 1)
     assert.ok(exports.requestLabel(request).length)
+    if (shape.video_url) {
+      assert.ok(windows[0].props.detail.includes(shape.video_url))
+      assert.ok(windows[0].props.msg.includes('fixture-model'))
+      assert.equal(windows[0].props.ok, 'Create report')
+    }
     await exports.reviewRequest() // opening twice must not duplicate a window
     assert.equal(windows.length, 1)
     closeWin(windows[0])

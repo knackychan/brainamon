@@ -46,11 +46,7 @@ class DeepNoteToolsTest(unittest.TestCase):
         _note(self.data / 'notes')
 
     def test_read_note_shows_the_note_as_written(self):
-        lib = librarian.Librarian.__new__(librarian.Librarian)
-        lib.db = SimpleNamespace(notes_dir=self.data / 'notes')
-        lib.budget = None
-        lib.should_stop = None
-        lib.deadline = None
+        lib = librarian.Librarian(SimpleNamespace(notes_dir=self.data / 'notes'), None, [], None)
         out = lib.run_tool('read_note', {'file': 'morning.md'})
         self.assertIn('[note: morning.md] Morning', out)
         self.assertIn(f'stamps: {LINE}', out)

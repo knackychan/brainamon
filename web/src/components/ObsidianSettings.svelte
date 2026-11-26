@@ -29,7 +29,7 @@
   type View = ObsidianView
   interface KnownVault { path: string; open: boolean; ts: number }
 
-  let { sync, phoneSync, initial, onstatus = (_lines: { vault: Line; map: Line }) => {} }: { sync: { on: boolean; text: string; tone?: Line['tone'] }; phoneSync?: Snippet; initial?: ObsidianView; onstatus?: (lines: { vault: Line; map: Line }) => void } = $props()
+  let { phoneSync, initial, onstatus = (_lines: { vault: Line; map: Line }) => {} }: { phoneSync?: Snippet; initial?: ObsidianView; onstatus?: (lines: { vault: Line; map: Line }) => void } = $props()
   let v = $state<View | null>(untrack(() => initial ?? null))
   let error = $state('')
   let statusPending = $state(untrack(() => !initial)), statusError = $state(''), vaultError = $state(''), mapError = $state('')
@@ -195,15 +195,7 @@
   <Hint role="status">Loading…</Hint>
 {:else}
 <div class="set-calm">
-  <GroupBox tone="summary" aria-label="Obsidian status">
-    <Label as="span">Vault</Label>
-    <div><Status state={vaultStatus.tone}>{vaultStatus.text}</Status>{#if vaultStatus.detail}<Hint>{vaultStatus.detail}</Hint>{/if}{#if statusError}<TextButton onclick={load}>Check again</TextButton>{/if}</div>
-    <Label as="span">Vault sync with phone</Label>
-    <div><Status state={sync.tone ?? (sync.on ? 'done' : 'optional')}>{sync.text}</Status></div>
-    <Label as="span">{COPY.mapTitle}</Label>
-    <div><Status state={mapStatus.tone}>{mapStatus.text}</Status></div>
-  </GroupBox>
-
+  <h3 class="set-section-title">Vault on this PC</h3>
   <GroupBox active={flowOpen} aria-label="Vault">
     <Label as="span" id="set-s-obsidian-vault" tabindex={-1}>Vault</Label>
     {#if v.mode === 'owner' && !changing && !v.exists}
@@ -253,16 +245,7 @@
           {#if v.status.busy && v.status.waiting}<Button size="sm" onclick={cancel}>{COPY.cancel}</Button>{/if}
           <Button size="sm" disabled={!v.is_vault} onclick={openObsidian}>{COPY.openVault}</Button>
         </div>
-        <Disclosure id="set-s-obsidian-more" tabindex={-1} summary="More: copy path, change vault, adopted pages">
-          <div class="frow"><TextButton onclick={copyPath}>{COPY.copyPath}</TextButton><TextButton onclick={() => { changing = true; step = 'first' }}>{COPY.changeVault}</TextButton></div>
-          {#if v.status.adopted.length}
-            <Hint>You edited these generated pages. Brainamon keeps your version and never updates or removes them.</Hint>
-            <ItemList items={v.status.adopted} key={rel => rel} label="Adopted pages">
-              {#snippet item(rel)}<span>{rel}</span>{/snippet}
-              {#snippet actions(rel)}<TextButton disabled={!!busy} onclick={() => reset(rel)}>{COPY.reset}</TextButton>{/snippet}
-            </ItemList>
-          {/if}
-        </Disclosure>
+
       </div>
     {:else if v.legacy && !changing}
       <div>
@@ -347,8 +330,7 @@
     {/if}
   </GroupBox>
 
-  {@render phoneSync?.()}
-
+  <h3 class="set-section-title">Knowledge map</h3>
   <GroupBox aria-label={COPY.mapTitle}>
     <Label as="span" id="set-s-obsidian-map" tabindex={-1}>{COPY.mapTitle}<InfoTip label="What Refresh map does"><span>{COPY.mapHint}</span></InfoTip></Label>
     <div>
@@ -366,5 +348,18 @@
       </div>
     </div>
   </GroupBox>
+  {@render phoneSync?.()}
+  {#if owner && !flowOpen}
+        <Disclosure id="set-s-obsidian-more" tabindex={-1} class="set-fold" summary="Manage this vault">
+          <div class="frow"><TextButton onclick={copyPath}>{COPY.copyPath}</TextButton><TextButton onclick={() => { changing = true; step = 'first' }}>{COPY.changeVault}</TextButton></div>
+          {#if v.status.adopted.length}
+            <Hint>You edited these generated pages. Brainamon keeps your version and never updates or removes them.</Hint>
+            <ItemList items={v.status.adopted} key={rel => rel} label="Adopted pages">
+              {#snippet item(rel)}<span>{rel}</span>{/snippet}
+              {#snippet actions(rel)}<TextButton disabled={!!busy} onclick={() => reset(rel)}>{COPY.reset}</TextButton>{/snippet}
+            </ItemList>
+          {/if}
+        </Disclosure>
+  {/if}
 </div>
 {/if}

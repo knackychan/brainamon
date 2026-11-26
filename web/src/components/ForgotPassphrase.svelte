@@ -20,7 +20,7 @@
   <H>{words?.('recovery.forgot.choose') ?? "Choose what you still have. Opening this guide does not change your library, keys or backup."}</H>
   <D summary={words?.('recovery.forgot.working') ?? "I can still open my library"}>
     {#if paired}
-      <H>{words?.('recovery.forgot.pc') ?? "The desktop passphrase is managed on the PC. On a PC that still holds the library key, open Settings > Backup & phones > Recovery > Change passphrase. The old passphrase is not required."}</H>
+      <H>{words?.('recovery.forgot.pc') ?? "On a PC that still holds the library key, open Settings > Backup & recovery, then Account changes and backup reset. Choose Change passphrase to set a replacement."}</H>
     {:else}
       <H>{mobile
         ? (words?.('recovery.forgot.solo') ?? 'This standalone phone can create another passphrase for the key it still holds. You do not need the old passphrase. Earlier phone passphrases remain valid.')

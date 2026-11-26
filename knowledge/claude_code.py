@@ -32,6 +32,7 @@ from core import ai_client
 from core import app_console
 from core import app_paths
 from core import note_format
+from core.urls import chat_url_digests
 from knowledge import ask_core
 from knowledge import librarian
 from knowledge import prompt_files
@@ -42,15 +43,15 @@ PATH_KEY, ENABLED_KEY, MODEL_KEY = 'claude_code_path', 'claude_code_enabled', 'c
 WORK_DIR = Path(tempfile.gettempdir()) / 'brainamon-claude-code'   # the session's working folder: outside the repo
 TIMEOUT = 600            # seconds an answer may take before Wiskit stops it
 MCP_TOOL_TIMEOUT_MS = 90_000   # one Brainamon tool call; a hung call returns an error to Claude instead of using
-                               # up TIMEOUT. Above mcp_local/jobs.py's 60 s HTTP wait.
+                               # up TIMEOUT. Above mcp_local/jobs.py's article and job HTTP waits.
 CHECK_TIMEOUT = 30       # claude --version / claude auth status
 STDERR_TAIL = 2000
 MCP_NAME = 'brainamon'
 READ_TOOLS = ('library_stats', 'search_library', 'list_items', 'show_item', 'read_item_file',
               'list_notes', 'search_notes', 'read_note', 'list_personal_notes', 'note_categories',
-              'list_canvases', 'read_canvas', 'list_frames')
+              'list_canvases', 'read_canvas', 'list_frames', 'read_web_page')
 ASK_TOOLS = ('job_status', 'preview_job', 'start_job', 'save_note', 'set_category', 'set_categories',
-             'set_canvas')                                              # writes only ask Fred in the app
+             'set_canvas', 'request_video_report')                      # writes only ask Fred in the app
 ALLOWED = tuple(f'mcp__{MCP_NAME}__{t}' for t in READ_TOOLS + ASK_TOOLS)
 DENIED = (f'mcp__{MCP_NAME}__control_job',)                            # Wiskit never pauses or stops a running job
 QUIET_ENV = {'CLAUDE_CODE_DISABLE_CLAUDE_MDS': '1', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'}
@@ -209,7 +210,7 @@ def mcp_command() -> tuple:
     return _python(), ['-m', 'mcp_local'], {'PYTHONPATH': str(app_paths.BUNDLE)}
 
 
-def write_files(folder: Path, data_dir, port: int, system_text: str) -> dict:
+def write_files(folder: Path, data_dir, port: int, system_text: str, user_links=()) -> dict:
     """This run's MCP config (the Brainamon server only, on this app's data folder and port) and Wiskit's
     system prompt, in files named for the run (two answers can run at once). remove_files() deletes them."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -217,7 +218,8 @@ def write_files(folder: Path, data_dir, port: int, system_text: str) -> dict:
     command, args, env = mcp_command()
     cfg = {'mcpServers': {MCP_NAME: {
         'command': command, 'args': args,
-        'env': {**env, 'CM_DATA_DIR': str(data_dir), 'CM_PORT': str(port), 'CM_MCP_SOURCE': SOURCE},
+        'env': {**env, 'CM_DATA_DIR': str(data_dir), 'CM_PORT': str(port), 'CM_MCP_SOURCE': SOURCE,
+                'CM_MCP_CHAT_URLS': ' '.join(user_links)},
         'timeout': MCP_TOOL_TIMEOUT_MS}}}
     files = {'mcp': folder / f'mcp-{tag}.json', 'system': folder / f'system-{tag}.md'}
     files['mcp'].write_text(json.dumps(cfg, indent=2), encoding='utf-8')
@@ -447,7 +449,10 @@ def answer(path: str, question: str, *, session: str, history: list, attached: s
     Raises Failed with the reason to show. A new session gets the chat's earlier turns in the prompt; a
     session the CLI no longer has (its transcripts were cleaned up) starts again once as a new one."""
     folder = Path(folder or WORK_DIR)
-    files = write_files(folder, data_dir, port, system_text)
+    recent = history[-(ask_core.HISTORY_TURNS * 2):]
+    user_text = '\n'.join([question, *(t['content'] for t in reversed(recent) if t['role'] == 'user')])
+    links = list(dict.fromkeys(chat_url_digests(user_text)))[:64]
+    files = write_files(folder, data_dir, port, system_text, links)
     try:
         for attempt in (1, 2):
             fresh = not session

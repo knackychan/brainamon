@@ -389,6 +389,11 @@ def _uploads_video(it: dict, opts: Options) -> bool:
 def _files(payload: dict, data_dir: Path, opts: Options, tints: dict, left_out: dict) -> Iterator[MirrorFile]:
     items_dir = data_dir / 'items'
     items = sorted(payload['items'], key=lambda it: it['id'])
+    # The desktop snapshot leaves file probes to the sync thread so library writes can proceed.
+    for index, item in enumerate(items):
+        if item['has_thumb'] is None:
+            folder = items_dir / str(item['id'])
+            items[index] = {**item, 'has_thumb': (folder / 'thumb.jpg').is_file(), 'has_report': (folder / 'report.md').is_file()}
     vec = payload.get('vectors') or {}
     uploads: set[int] = set()       # ids of the items whose video goes up (the item loop below fills it)
 

@@ -146,7 +146,8 @@ def scraper_open(key: str):
     """Open the scraper's target page in the default browser (an allow-list: PLATFORMS)."""
     if key not in scrape_watch.PLATFORMS:
         raise HTTPException(404, 'no such scraper')
-    webbrowser.open(scrape_watch.PLATFORMS[key][2])
+    if not webbrowser.open(scrape_watch.PLATFORMS[key][2]):
+        raise HTTPException(503, 'Could not open the site in your default browser.')
     return {'ok': True}
 
 
@@ -167,23 +168,36 @@ def scraper_watch(request: Request, body: dict = Body(...)):
     hub, backup = app.state.hub, _data(request) / 'scrapes'
 
     def on_csv(p: Path):
-        say = lambda line, c='': hub.publish('scrape', {'line': line, 'c': c})   # noqa: E731
-        say(f'New CSV: {p.name}', 'g')
+        site = next((key for key, platform in scrape_watch.PLATFORMS.items()
+                     if p.name.startswith(platform[3])), None)
+
+        def report(stage, line='', color='', **extra):
+            meta = {'site': site} if site else {}
+            hub.publish('scrape', {**meta, 'file': {'name': p.name, 'stage': stage},
+                                   **({'line': line, 'c': color} if line else {}), **extra})
+
+        report('reading', f'New CSV: {p.name}', 'g')
         try:
             scrape_watch.backup(p, backup)
         except OSError as exc:
-            say(f'Could not back up {p.name}: {exc}', 'r')
+            report('backup_failed', f'Could not back up {p.name}.', 'r')
+            app_console.emit('error', 'Scrape backup failed', level='error', error=exc)
         try:
             r = run_import(app, p, p.name)
-            hub.publish('scrape', {'imported': {k: r[k] for k in ('added', 'duplicates', 'invalid', 'ids')}})
-            app.state.jobs.queue_fetch(r['ids'])
-            say(f'{p.name}: imported {r["added"]} new, skipped {r["skipped"]}.', 'g')
-            hub.publish('toast', {'text': f'Scraper imported {r["added"]} new item(s)', 'level': ''})
-            if r['added']:
-                app.state.notify('capture', 'Scraper imported', f'{r["added"]} new item(s) from {p.name}')
-        except Exception as exc:                 # noqa: BLE001  (shown in the window, logged)
-            say(f'Import failed for {p.name}: {exc}', 'r')
+        except Exception as exc:
+            report('import_failed', f'Import failed for {p.name}.', 'r')
             app_console.emit('error', 'Scrape import failed', level='error', error=exc)
+            return
+        report('imported', f'{p.name}: imported {r["added"]} new, skipped {r["skipped"]}.', 'g',
+               imported={k: r[k] for k in ('added', 'duplicates', 'invalid', 'ids')})
+        try:
+            app.state.jobs.queue_fetch(r['ids'])
+        except Exception as exc:
+            report('fetch_failed', f'Imported {p.name}, but could not queue link details.', 'r')
+            app_console.emit('error', 'Scrape link details failed', level='error', error=exc)
+        hub.publish('toast', {'text': f'Scraper imported {r["added"]} new item(s)', 'level': ''})
+        if r['added']:
+            app.state.notify('capture', 'Scraper imported', f'{r["added"]} new item(s) from {p.name}')
 
     app.state.scrape_watcher = scrape_watch.Watcher(folder, on_csv)
     app.state.scrape_watcher.start()

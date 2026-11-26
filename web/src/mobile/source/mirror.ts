@@ -343,13 +343,17 @@ export class MirrorSource implements MobileSource {
     if (this.solo) {
       let note = say(this.words, 'shell.sync.localOnly', {}, 'not connected to Google Drive: the library stays on this phone')
       try {
-        const sent = await this.flush().then(() => true, () => false)
-        if (navigator.onLine && token(this.pair)) {
+        let sendError = ''
+        try { await this.flush() } catch (e) {
+          if (e instanceof CloudCancelled) throw e
+          sendError = (e as Error).message || String(e)
+        }
+        const connected = navigator.onLine && token(this.pair)
+        if (connected) {
           const n = await this.readBack()
           note = n ? say(this.words, 'shell.sync.changesRead', { n }, `${n} change${n > 1 ? 's' : ''} read from Google Drive`) : say(this.words, 'shell.sync.nothingNew', {}, 'nothing new in Google Drive')
-          // the status says Backed up only after a round that sent what was queued and read Drive back
-          this.round = { at: Date.now(), ok: sent, error: sent ? '' : this.lastError }
         }
+        if (connected || sendError) this.round = { at: Date.now(), ok: !sendError, error: sendError }
       } catch (e) {
         if (e instanceof CloudCancelled) throw e
         // the library is on the phone either way; a refused sign-in drops the token, so Backup & phones asks to sign in again
@@ -1200,7 +1204,7 @@ export class MirrorSource implements MobileSource {
   }
   // Add a picture or file (projects/wiskit-files plan 04): pictures and PDFs read with the phone's own
   // key and Wiskit's model; text files need no AI. Nothing is kept or sent to the PC.
-  async readFile(f: Picked, how: 'digest' | 'describe') {
+  async readFile(f: Picked, how: 'digest' | 'describe', onStep?: (step: 'wait' | 'got', info?: string) => void) {
     const language = lang()
     if (f.kind === 'text') return decodeText(f.data)
     const info = this.ai()
@@ -1208,10 +1212,12 @@ export class MirrorSource implements MobileSource {
     if (!info || !key || !info.model) throw Object.assign(new AiError(this.noKey()), { displayKey: this.solo ? 'processing.error.soloKey' : 'processing.error.pairedKey' })
     const p = info.provider as Provider, base = f.kind === 'pdf' ? 8000 : 4000
     const max = p === 'openai' ? this.cap(base) : base
+    onStep?.('wait', info.model)
     const text = f.kind === 'pdf'
       ? await pdfText(this.endpoints(), p, key, info.model, PDF_PROMPT, f.name, f.data, max)
       : await vision(this.endpoints(), p, key, info.model, how === 'digest' ? DIGEST_PROMPT : appendLanguage(ATTACH_PROMPT, language, 'describe'), mediaType(f.name, f.type), f.data, max)
     if (!text) throw Object.assign(new AiError('The AI sent back no text.'), { displayKey: 'capture.attachment.emptyAi' })
+    onStep?.('got', String(text.length))
     return text
   }
 

@@ -229,8 +229,7 @@ def deep_rows(db) -> dict:
 def _payload(db) -> dict:
     """On the Writer: what the mirror is built from (export.build_export_payload plus the phone's settings)."""
     delivery.recover(db)                    # never export files left by an uncommitted phone batch
-    payload = export.build_export_payload(db, None, export.collect_thumb_sources(db), mirror=True,
-                                          vectors_model=ai_client.EMBEDDING_MODEL)
+    payload = export.build_export_payload(db, mirror=True, vectors_model=ai_client.EMBEDDING_MODEL, defer_item_files=True)
     payload['applied'] = _applied(db)
     payload['canvas_results'] = _applied(db, S_CANVAS_RESULTS)
     payload['receipts'] = delivery.receipts(db)
@@ -311,6 +310,7 @@ class SyncService:
         self._control_thread = None
         self._sign_in = sign_in or drive_client.sign_in
         self._lock = threading.Lock()
+        self._progress_sent = {}
         self._pause_control = threading.RLock()
         self._resume_check_stop = None
         self._paused_task = None
@@ -517,7 +517,7 @@ class SyncService:
             task.update(done=0, total=0, bytes_done=0, bytes_total=0, items_done=0, items_total=0)
         return task
 
-    def _set(self, emit: bool = True, **kw) -> None:
+    def _set(self, emit: bool = True, *, progress: bool = False, **kw) -> None:
         if 'error' in kw and 'error_code' not in kw:
             kw['error_code'] = kw['error_action'] = ''      # a plain message has no code: only a classified failure sets one (I7)
         if 'error' in kw:
@@ -526,6 +526,16 @@ class SyncService:
         if ('done' in kw or 'total' in kw) and 'bytes_done' not in kw:
             kw['bytes_done'] = kw['bytes_total'] = 0        # a count of files without bytes (S7): the bar shows files only
         with self._lock:
+            if progress:
+                prefix = 'vault_' if 'vault_done' in kw else ''
+                total_key = prefix + 'total'
+                done = kw[prefix + 'done']
+                total = kw.get(total_key, self.st[total_key])
+                now = time.monotonic()
+                # Keep every counter current locally. Send the first, last and at most five updates per second.
+                emit = total != self.st[total_key] or done == total or now - self._progress_sent.get(prefix, 0) >= 0.2
+                if emit:
+                    self._progress_sent[prefix] = now
             self.st.update(kw)
             self.st['seq'] += 1
         if emit:
@@ -2431,9 +2441,11 @@ class SyncService:
                 now = time.monotonic()
                 if self._force:
                     due = True
+                elif wait_until:
+                    due = now >= wait_until
                 elif sig != seen:
                     changed_at = changed_at or now
-                    due = now - changed_at >= DEBOUNCE and now >= wait_until
+                    due = now - changed_at >= DEBOUNCE
                 else:
                     due = False
                 if due and self.intents.find(intents.UPDATE):
@@ -2443,7 +2455,9 @@ class SyncService:
                     ok = self._publish(stop)
                     one = self.intents.find(intents.ONE_SHOT)
                     if one and one['stage'] == 'running':
-                        self.intents.finish(intents.ONE_SHOT)       # done, or failed with its reason in the status: Try again asks anew
+                        waiting = self.st['error_action'] == cloud_errors.WAIT or self.st['error_code'] == cloud_errors.OFFLINE
+                        if ok or (not stop.is_set() and self.st['state'] == 'error' and not waiting):
+                            self.intents.finish(intents.ONE_SHOT)
                     if ok:
                         seen, changed_at, wait_until = sig, 0.0, 0.0
                     else:
@@ -2612,7 +2626,8 @@ class SyncService:
         if reset and reset['stage'] == 'cleanup':
             self.intents.update(intents.RESET, stage='backing-up', error='', code='')
         try:
-            self._set(upload_step='Checking the Google account and library ownership…', upload_since=int(time.time() * 1000), done=0, total=0, items_done=0, items_total=0)
+            self._set(state=self._unless_stopped(stop, 'starting'), error='', upload_step='Checking the Google account and library ownership…',
+                      upload_since=int(time.time() * 1000), done=0, total=0, items_done=0, items_total=0)
             pending = self._rotation()
             client = self._factory(tok)
             client.stop = stop
@@ -2649,12 +2664,18 @@ class SyncService:
                 tmp_dir=self.cloud_dir, save=lambda put, drop: self.writer.call(lambda db: db.save_sync_state(put, drop)),
                 force_manifest=force_manifest, tick=lambda: self._tick(stop), skipped_before=self._published_skipped)
             t0 = time.monotonic()
-            res = target.export(payload, progress=lambda d, t: self._set(done=d, total=t, bytes_done=target.bytes_done, bytes_total=target.bytes_total,
+            res = target.export(payload, progress=lambda d, t: self._set(progress=True, done=d, total=t, bytes_done=target.bytes_done, bytes_total=target.bytes_total,
                                                                         items_done=target.items_done, items_total=target.items_total))
             if stop.is_set():
                 raise ExportStopped()
-            if not res.errors:
-                self._rotation_finish(client, key, rotation, stop)
+            if res.errors:
+                for name, msg in res.errors[:20]:
+                    app_console.emit('log', f'Drive mirror: {name} did not finish', level='warning', error=msg)
+                count = len(res.errors)
+                self._set(state=self._unless_stopped(stop, 'error'), error_code=cloud_errors.OTHER, error_action=cloud_errors.RETRY,
+                          error=f'Backup incomplete. {count} file operation{"s" if count != 1 else ""} failed. Choose Try again to continue.')
+                return False
+            self._rotation_finish(client, key, rotation, stop)
         except ExportStopped as e:
             self._force_manifest = self._force_manifest or force_manifest
             if isinstance(e, ExportInterrupted):
@@ -2686,23 +2707,18 @@ class SyncService:
             summary += f'; {res.duplicates} duplicate cop{"y" if res.duplicates == 1 else "ies"} of this backup removed'
         if res.skipped:
             summary += f'; {len(res.skipped)} not uploaded (over the size limit recovery accepts)'
-        if res.errors:
-            summary += f'; {len(res.errors)} could not be sent and are tried again next time'
-            for name, msg in res.errors[:20]:
-                app_console.emit('log', f'Drive mirror: {name} not sent', level='warning', error=msg)
         self.writer.call(lambda db: db.set_setting(S_LAST, str(now_ms)))
         self._set(state=self._unless_stopped(stop, 'idle'), done=0, total=0, files=res.files, size=res.size, last_publish=now_ms,
                   skipped=len(res.skipped), skipped_note=mirror.skipped_note(len(res.skipped)), last_summary=summary, error='')
         self._clear_expired()
         if res.changed:
             app_console.emit('log', f'Drive mirror published in {time.monotonic() - t0:.0f} s: {summary}')
-        if not res.errors:
-            self._published_receipts = payload['receipts']
-            self._published_skipped = dict(res.skipped)
-            if self.intents.find(intents.RESET):
-                self.intents.update(intents.RESET, payload={'uploaded_items': target.items_done, 'uploaded_items_total': target.items_total, 'uploaded_files': res.files})
-            self._after_complete_publish(stop)
-        return not res.errors
+        self._published_receipts = payload['receipts']
+        self._published_skipped = dict(res.skipped)
+        if self.intents.find(intents.RESET):
+            self.intents.update(intents.RESET, payload={'uploaded_items': target.items_done, 'uploaded_items_total': target.items_total, 'uploaded_files': res.files})
+        self._after_complete_publish(stop)
+        return True
 
     # ── Obsidian vault sync (projects/vault-sync) ───────────────────────────
     def reset_vault_history(self) -> None:
@@ -2824,7 +2840,7 @@ class SyncService:
         if self._vault_stopped():
             return
         if kw:
-            self._set(**kw)
+            self._set(progress=kw.keys() == {'vault_done'}, **kw)
         now = time.monotonic()
         if not push and now - self._vault_status_at < VAULT_STATUS_EVERY:
             return
@@ -3111,7 +3127,7 @@ class SyncService:
                     sent += f.result()
                     done += 1
                     if not stop.is_set() and not self._vault_stopped():
-                        self._set(vault_done=done)
+                        self._set(progress=True, vault_done=done)
                     if status is None or status.done():
                         if status is not None:
                             status.result()

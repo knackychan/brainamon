@@ -27,5 +27,10 @@ export async function runPhoneAction(id: ActionId): Promise<void> {
 }
 
 // while its flow runs the key waits, and a Google key says which step it is in (as More's own keys do)
-export const actionBusy = (id: ActionId) => GOOGLE.includes(id) ? phone.connecting : (id === 'resume-sync' && network.pausePending) || (RECOVERY.includes(id) && (rec.busy || phone.connecting)) || phone.refreshing || (!!phone.sync && !phone.sync.end)
+export function actionBusy(id: ActionId) {
+  if (id === 'manage-backup') return false
+  if (id === 'resume-sync') return network.pausePending
+  if (GOOGLE.includes(id)) return phone.connecting
+  return (RECOVERY.includes(id) && (rec.busy || phone.connecting)) || phone.refreshing || (!!phone.sync && !phone.sync.end)
+}
 export const actionLabel = (a: PhoneAction) => a.id === 'resume-sync' && (network.pausePending || network.pauseFailed) ? phoneWords(network.pausePending ? 'settings.sync.savingPolicy' : 'common.retry') : GOOGLE.includes(a.id) && phone.connecting ? connectLabel(phone.connectStep) : a.label

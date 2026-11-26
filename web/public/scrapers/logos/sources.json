@@ -1,0 +1,35 @@
+{
+  "package": "simple-icons@14.0.0",
+  "icons": [
+    {
+      "title": "Facebook",
+      "hex": "0866FF",
+      "source": "https://about.meta.com/brand/resources/facebook/logo",
+      "guidelines": "https://about.meta.com/brand/resources/facebook/logo"
+    },
+    {
+      "title": "Instagram",
+      "hex": "FF0069",
+      "source": "https://about.meta.com/brand/resources/instagram",
+      "guidelines": "https://about.meta.com/brand/resources/instagram"
+    },
+    {
+      "title": "Reddit",
+      "hex": "FF4500",
+      "source": "https://www.redditinc.com/brand",
+      "guidelines": "https://www.redditinc.com/brand"
+    },
+    {
+      "title": "Threads",
+      "hex": "000000",
+      "source": "https://about.meta.com/brand/resources/instagram/threads",
+      "guidelines": "https://about.meta.com/brand/resources/instagram/threads"
+    },
+    {
+      "title": "YouTube",
+      "hex": "FF0000",
+      "source": "https://www.youtube.com/howyoutubeworks/resources/brand-resources/#logos-icons-and-colors",
+      "guidelines": "https://www.youtube.com/howyoutubeworks/resources/brand-resources/#logos-icons-and-colors"
+    }
+  ]
+}

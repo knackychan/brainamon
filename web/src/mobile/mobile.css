@@ -849,6 +849,13 @@ a:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-off
 .m-cap-quick .m-key .m-ico{width:14px;height:14px}
 .m-cap-pic>.m-cap-ask,.m-cap-att .m-cap-ask,.m-cap-dest>.m-cap-ask{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;background:var(--wg-2);color:var(--wg-ink);font:500 11.5px/1.5 var(--mono)}
 .m-cap-ask p{margin:0}
+.m-cap-pic>.m-cap-run,.m-cap-att .m-cap-run{grid-column:1/-1;order:5;display:flex;flex-direction:column;gap:8px;min-width:0}
+.m-cap-run .m-runbar{position:static;padding:0;border:0;border-radius:0;box-shadow:none;background:none;gap:6px}
+.m-cap-steplog{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:3px;font:500 11px/1.45 var(--mono);color:var(--wg-ink)}
+.m-cap-steplog li{display:grid;grid-template-columns:14px minmax(0,1fr) auto;gap:6px;align-items:baseline;opacity:.65}
+.m-cap-steplog li:last-child{opacity:1}
+.m-cap-steplog li.done{opacity:.8}
+.m-cap-steplog small{font-size:10.5px;opacity:.7}
 .m-cap-ask-go{display:flex;align-items:center;gap:14px}
 /* the quiet lines: a card's status, the help line, the preview's caption, the reason under a destination */
 .m-cap-pic p.m-hint,.m-cap-att p.m-hint,.m-cap-say #cap-help,.m-cap-recap p.m-cap-says,.m-cap-why{margin:0;font:500 10.5px/1.4 var(--mono);color:var(--wg-dim);overflow-wrap:anywhere}

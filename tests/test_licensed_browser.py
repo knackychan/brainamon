@@ -98,14 +98,12 @@ class LicensedBrowser(unittest.TestCase):
                                 expect(panel.get_by_role('button',name='Back up to Google Drive',exact=True)).to_be_enabled()
                                 panel.get_by_role('button',name='Back up to Google Drive',exact=True).click()
                                 board = panel.get_by_role('region', name='Is my library safe')
-                                expect(board.get_by_text('fixture@example.com', exact=True)).to_be_visible(timeout=15000)
-                                board.get_by_role('button', name='Show Recovery').click()
+                                expect(panel.get_by_text('fixture@example.com', exact=False).first).to_be_visible(timeout=15000)
                                 expect(panel.get_by_role('button',name='Recover a library…',exact=True).or_(page.locator('.set-win .cw-foot').get_by_role('button',name='Recover a library…',exact=True)).first).to_be_visible()
                                 page.locator('#set-tobsidian').click()
                                 self.assertTrue(app.state.sync.status()['licensed'])
                                 expect(panel.get_by_text('Choose a vault above first.',exact=False)).to_be_visible()
-                                page.locator('#set-tbackup').click()
-                                board.get_by_role('button', name='Show Phones').click()
+                                page.locator('#set-tphones').click()
                                 expect(panel.get_by_role('button',name='Add a phone',exact=True)).to_be_visible(timeout=15000)
                                 # Pairing itself emits busy/ready events; deliver busy before the response and ready only via GET.
                                 emit_cloud = "data => window.__cloudStreams.forEach(s => s.dispatchEvent(new MessageEvent('cloud', {data: JSON.stringify(data)})))"
@@ -136,8 +134,7 @@ class LicensedBrowser(unittest.TestCase):
                                 expect(panel.get_by_role('img',name='Phone pairing QR code')).to_be_visible()
                                 page.screenshot(path=str(output / f'desktop-{theme}-free-pairing.png'))
                                 fingerprint = mirror.MirrorKey.load(app.state.sync.key_path).fingerprint
-                                page.locator('#set-tgeneral').click()
-                                expect(page.get_by_text('All features available · support is optional',exact=True)).to_be_visible()
+                                page.locator('#set-tabout').click()
                                 page.get_by_text('Legacy receipt for an older phone app',exact=True).click()
                                 panel.get_by_label('Legacy receipt key',exact=True).fill(customer)
                                 panel.get_by_role('button',name='Save legacy receipt',exact=True).click()
@@ -148,10 +145,8 @@ class LicensedBrowser(unittest.TestCase):
                                 expect(page.get_by_text('No legacy receipt stored',exact=True)).to_be_visible()
                                 self.assertTrue(app.state.sync.status()['licensed'])
                                 self.assertEqual(mirror.MirrorKey.load(app.state.sync.key_path).fingerprint, fingerprint)
-                                page.locator('#set-tbackup').click()
+                                page.locator('#set-tphones').click()
                                 if not panel.get_by_role('img',name='Phone pairing QR code').is_visible():
-                                    if board.get_by_role('button', name='Show Phones').is_visible():
-                                        board.get_by_role('button', name='Show Phones').click()
                                     panel.get_by_role('button',name='Add a phone',exact=True).click()
                                 expect(panel.get_by_role('img',name='Phone pairing QR code')).to_be_visible()
                                 # Status comes from the backend even after closing/reopening Settings.
@@ -159,16 +154,16 @@ class LicensedBrowser(unittest.TestCase):
                                 with updater._dl_lock:
                                     updater._dl.update(state='ready',name='Brainamon-Setup-99.0.0.exe',version='99.0.0',done=1,total=1,error='')
                                 with mock.patch.object(app_paths,'FROZEN',True):
-                                    page.locator('#set-tgeneral').click()
+                                    page.locator('#set-tabout').click()
                                     page.reload()
                                     page.get_by_role('button',name='Brainamon menu').wait_for()
                                     page.keyboard.press('Control+Comma')
-                                    page.locator('#set-tgeneral').click()
+                                    page.locator('#set-tabout').click()
                                     expect(page.get_by_role('button',name='Install and restart',exact=True)).to_be_visible()
                                     expect(page.locator('#set-auto-update')).to_be_checked()
                                     page.locator('#set-auto-update').uncheck()
                                     page.get_by_role('button',name='Later',exact=True).click()
-                                    page.keyboard.press('Control+Comma'); page.locator('#set-tgeneral').click()
+                                    page.keyboard.press('Control+Comma'); page.locator('#set-tabout').click()
                                     expect(page.locator('#set-auto-update')).not_to_be_checked()
                                     expect(page.get_by_role('button',name='Install and restart',exact=True)).to_be_visible()
                                     page.locator('#set-s-app-updates').scroll_into_view_if_needed()

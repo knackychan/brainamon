@@ -41,6 +41,12 @@ export interface CloudSnapshot {
   vault_step: string; vault_done: number; vault_total: number; vault_since: number
   vault_skipped?: number; vault_skipped_note?: string      // files the last vault round left out for their size, and the sentence about them ('' for none)
 }
+export function uploadPercent(c: CloudSnapshot): number | undefined {
+  if (!c.total) return undefined
+  const fraction = c.bytes_total ? (c.bytes_done ?? 0) / c.bytes_total : c.done / c.total
+  return Math.min(99, Math.round(100 * fraction))
+}
+
 export interface CloudView extends CloudSnapshot {
   options: { videos: 'off' | 'fav' | 'all'; canvases: boolean }
   phone_url: string; web_client: boolean; phone_keys: string[]

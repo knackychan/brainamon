@@ -398,9 +398,8 @@ def install_update(request: Request, body: dict = Body(...)):
                     or scraper_runtime._state and scraper_runtime._state.get('state') == 'installing'):
                 raise HTTPException(409, 'Wait for active work to finish before installing.')
             state.jobs._closing = True
-        if (state.sync._publishing.locked() or state.sync.st['vault_state'] == 'syncing' or state.sync.st['state'] == 'signing-in'
-                or state.sync.recovery.thread and state.sync.recovery.thread.is_alive()):
-            raise HTTPException(409, 'Wait for sync to finish before installing.')
+        if state.sync.recovery.thread and state.sync.recovery.thread.is_alive():
+            raise HTTPException(409, 'Wait for recovery to finish before installing.')
         state.sync._closing = True
         state.sync.shutdown()
         state.writer.call(lambda db: None)

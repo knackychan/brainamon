@@ -89,7 +89,7 @@
       <MButton as="a" size="sm" variant="dk" href="#/backup">{t('shell.sync.backupLink')}</MButton>
       <MButton size="sm" disabled>{t('shell.sync.now')}</MButton>
     {:else}
-      <MButton size="sm" variant="dk" disabled={nativeRetry.busy || (busy && !nativeSync.retryable) || paused || !!backup.task || backup.busy} onclick={() => nativeSync.retryable ? retryNativeSync() : syncNow()}>{t(nativeSync.retryable ? 'settings.sync.native.retryNow' : 'shell.sync.now')}</MButton>
+      <MButton size="sm" variant="dk" disabled={nativeRetry.busy || (busy && !nativeSync.retryable) || paused || !!backup.task || backup.busy} onclick={() => nativeSync.retryable ? retryNativeSync() : syncNow(true)}>{t(nativeSync.retryable ? 'settings.sync.native.retryNow' : 'shell.sync.now')}</MButton>
       {#if mirrorSource}<MButton size="sm" disabled={network.pausePending} onclick={() => setSyncPaused(network.pauseFailed || !network.manualPause)}>{network.pausePending ? t('settings.sync.savingPolicy') : network.pauseFailed ? t('common.retry') : t(network.manualPause ? 'shell.sync.resume' : 'shell.sync.pause')}</MButton>{/if}
       <MButton as="a" size="sm" href={backupHere ? '#/backup' : '#/more'}>{backupHere ? t('shell.sync.backupLink') : t('shell.sync.settingsLink')}</MButton>
     {/if}

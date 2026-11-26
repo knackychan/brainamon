@@ -47,7 +47,7 @@
   import CaptureKey from './CaptureKey.svelte'
   import { runVault, startVault, vault, watchPc } from './vault/auto.svelte'
   import { syncPaused } from './network.svelte'
-  import { nativeSync, watchNativeSync } from './sync/native.svelte'
+  import { nativeSync, nativeSyncText, watchNativeSync } from './sync/native.svelte'
   import Welcome from './Welcome.svelte'
   import Coach from './Coach.svelte'
   import { loadOnb, onb } from './onboard.svelte'
@@ -74,6 +74,7 @@
   const st = $derived(phoneStatus())
   const lamp = $derived.by(() => {
     if (mirrorSource && syncPaused()) return t('shell.lamp.paused')
+    if (mirrorSource && nativeSync.supported && nativeSync.state && !['idle', 'syncing'].includes(nativeSync.state)) return nativeSyncText()
     if (phone.refreshing) return phone.online ? t('shell.lamp.syncing', { where: L }) : t('shell.lamp.offlineSyncing')
     if (!phone.online) return phone.synced ? t('shell.lamp.offlineCopy', { ago: fmtAgo(phone.synced) }) : t('shell.lamp.offline')
     if (st?.lamp) return t('shell.lamp.joined', { where: L, text: st.lamp })

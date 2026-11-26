@@ -31,6 +31,7 @@ class SyncAccessErrors(unittest.TestCase):
               const phoneStatus = () => ({ id: 'removed', text: "This phone's access was removed on your PC.",
                 detail: 'Still your phone? Open the new pairing link from your PC.' })
               const ACCESS_STATES = ['removed'], network = { licenseLocked: true }
+              const nativeSync = { supported: false }
               const reconnecting = () => false, syncPaused = () => false, answered = () => true
               const renewSignIn = async () => true, measurePend = async () => {}, isApp = false, solo = false, navigator = { onLine: true }
               const fmtAgo = () => 'just now', window = { setTimeout: () => 0 }

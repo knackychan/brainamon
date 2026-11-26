@@ -386,7 +386,9 @@ class VaultSyncPcTest(unittest.TestCase):
         self.assertGreater(peak[0], 1)
         self.assertLessEqual(peak[0], S.VAULT_UPLOAD_WORKERS)
         sending = [d for k, d in self.svc.hub.events if k == 'cloud' and d['vault_step'] == 'Sending to Drive']
-        self.assertEqual([d['vault_done'] for d in sending], list(range(13)))       # 0 at the start, then each finished file
+        counts = [d['vault_done'] for d in sending]
+        self.assertEqual((counts[0], counts[-1]), (0, 12))
+        self.assertEqual(counts, sorted(set(counts)))   # fast batches can share a progress notification
         self.assertTrue(all(d['vault_total'] == 12 and d['vault_since'] > 0 for d in sending))
         self.assertEqual(self.svc.status()['vault_since'], 0)                       # cleared when the round ends
         self.assertEqual(self.pc_status()['since'], 0)

@@ -73,6 +73,8 @@ class DesktopIsolation(shots.Run):
         page.keyboard.press('Control+Comma')
         win = page.locator('.cw.set-win')
         win.locator('#set-tbackup').click()
+        win.get_by_text('Account changes and backup reset', exact=True).click()
+        win.locator('#set-s-sync-recovery-more > summary').click()
         forgot = win.locator('summary').filter(has_text='Forgot passphrase?')
         expect(forgot).to_be_visible()
         forgot.press('Enter')
@@ -86,14 +88,15 @@ class DesktopIsolation(shots.Run):
         self.close_windows(page)
         assert self.palette(page, 'Video Tools'), 'Video Tools must render the shared form'
         expect(page.get_by_label('Frame interval', exact=True)).to_be_visible()
-        expect(page.locator('#ao-mod option')).to_have_text(['GPT-Transcribe (OpenAI key)'])
+        transcription = page.get_by_role('switch', name='Extract audio and transcribe', exact=False)
+        expect(transcription).to_have_accessible_description('· GPT-Transcribe (OpenAI key)')
         expect(page.locator('#ao-keep option')).to_have_text(['Keep & show in item canvas', 'Keep on disk only (hidden from canvas)', 'Delete frames after analysis'])
         expect(page.locator('#ao-send option')).to_have_text(['Auto (scale with length)', 'Off (transcript only)', 'Up to 8', 'Up to 15', 'Up to 24'])
         defaults = self.api('GET', '/api/settings/analyze')['options']
-        assert float(page.locator('#ao-int').input_value()) == defaults['frame_interval']
+        assert float(page.get_by_label('Frame interval', exact=True).input_value()) == defaults['frame_interval']
         assert page.locator('#ao-send').input_value() == defaults['ai_frame_budget']
         assert page.locator('#ao-pr').input_value() == defaults['analysis_provider']
-        assert page.locator('#ao-mod').input_value() == defaults['transcribe_method']
+        assert transcription.is_checked() == defaults['transcribe']
         self.shot(page, f'06-desktop-{choice}-analysis')
         self.close_windows(page)
 
@@ -102,7 +105,7 @@ class DesktopIsolation(shots.Run):
         page.keyboard.press('Control+Comma')
         win = page.locator('.cw.set-win')
         expect(win).to_be_visible()
-        win.locator('#set-tgeneral').click()
+        win.locator('#set-tdesktop').click()
         expect(win.get_by_role('group', name='Language / Langue', exact=True)).to_have_count(0)
 
 

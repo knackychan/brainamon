@@ -145,6 +145,11 @@ def facebook_creator(og_title: str) -> str:
     return parts[-1].strip() if len(parts) >= 3 else ''
 
 
+def page_title(page: str) -> str:
+    m = re.search(r'<title[^>]*>([^<]*)</title>', page, re.I)
+    return unescape(m.group(1)).strip() if m else ''
+
+
 def read(url: str, get=None):
     """linkInfo: {'title', 'creator', 'desc', 'image'} or None. `get(url) -> (status, text)`;
     fetch_text when not given (tests pass recorded pages)."""
@@ -175,8 +180,7 @@ def read(url: str, get=None):
     title, desc, image = meta(page, 'og:title'), meta(page, 'og:description'), meta(page, 'og:image')
     if _on(h, 'facebook.com', 'fb.watch'):
         return {'title': '', 'creator': facebook_creator(title), 'desc': desc, 'image': image} if desc or image else None
-    m = re.search(r'<title[^>]*>([^<]*)</title>', page, re.I)
-    out = {'title': title or unescape(m.group(1) if m else '').strip(), 'creator': meta(page, 'og:site_name'),
+    out = {'title': title or page_title(page), 'creator': meta(page, 'og:site_name'),
            'desc': desc, 'image': image}
     return out if out['title'] or out['desc'] or out['image'] else None
 
@@ -282,35 +286,41 @@ _SKIP = {'script', 'style', 'noscript', 'svg', 'template', 'head', 'nav', 'heade
 
 
 class _Text(HTMLParser):
-    def __init__(self):
+    def __init__(self, limit, region):
         super().__init__(convert_charrefs=True)
         self.skip, self.parts, self.n = 0, [], 0
+        self.limit = limit
+        self.region, self.inside = region, 0
 
     def handle_starttag(self, tag, attrs):
+        if tag == self.region:
+            self.inside += 1
         if tag in _SKIP:
             self.skip += 1
 
     def handle_endtag(self, tag):
+        if tag == self.region and self.inside:
+            self.inside -= 1
         if tag in _SKIP and self.skip:
             self.skip -= 1
 
     def handle_data(self, data):
-        if not self.skip and self.n < MAX_TEXT:
+        if not self.skip and (not self.region or self.inside) and self.n < self.limit:
             s = data.strip()
             if s:
                 self.parts.append(s)
                 self.n += len(s) + 1
 
 
-def text_of(html: str) -> str:
-    """The visible text of an HTML page, one line, MAX_TEXT characters at most."""
-    p = _Text()
+def text_of(html: str, limit=MAX_TEXT, region=None) -> str:
+    """The visible text of an HTML page, capped for the caller."""
+    p = _Text(limit, region)
     try:
         p.feed(html)
         p.close()
     except Exception:
         pass                             # a broken page keeps what was read before the break
-    return ' '.join(' '.join(p.parts).split())[:MAX_TEXT]
+    return ' '.join(' '.join(p.parts).split())[:limit]
 
 
 def page_text(url: str, get=None) -> str:

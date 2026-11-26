@@ -27,9 +27,9 @@
   })
   const ring = $derived(ringOf({
     pull, running, fill,
-    manualPause: !!mirrorSource && network.manualPause,
+    manualPause: !!mirrorSource && (network.manualPause || native && nativeSync.state === 'paused'),
     waiting: native && ['queued', 'retry', 'wifi', 'offline'].includes(nativeSync.state) || !!mirrorSource && syncPaused() && network.online && !network.manualPause,
-    problem: amber || run?.end === 'error',
+    problem: amber || run?.end === 'error' || (native && !['idle', 'syncing', 'queued', 'retry', 'wifi', 'offline', 'paused'].includes(nativeSync.state)),
   }))
   // a new page closes the panel
   $effect(() => { void phone.route; shell.panel = false })

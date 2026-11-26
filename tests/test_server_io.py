@@ -112,6 +112,9 @@ class IoServerTest(unittest.TestCase):
         self.c.put('/api/settings', json={'downloads': {'scrape_watch_dir': str(downloads)}}, headers=W)
         w = self.c.post('/api/scrapers/watch', json={'on': True}, headers=W).json()
         self.assertEqual(w, {'watching': True, 'dir': str(downloads)})
+        checkpoint = downloads / 'pending' / 'facebook-fixture' / 'fb_saved_checkpoint.csv'
+        checkpoint.parent.mkdir(parents=True)
+        checkpoint.write_text('url,description\nhttps://x/checkpoint,Checkpoint\nhttps://x/w,Watched\n', encoding='utf-8')
         (downloads / 'fb_saved_new.csv').write_text('url,description\nhttps://x/w,Watched\n', encoding='utf-8')
         end = time.time() + 8
         while time.time() < end and not (self.data / 'scrapes' / 'fb_saved_new.csv').exists():
@@ -130,6 +133,11 @@ class IoServerTest(unittest.TestCase):
         item = self.c.get(f'/api/items/{imported["id"]}').json()
         self.assertEqual(item['thumb_path'], 'thumb.jpg')
         self.assertEqual(item['description'], 'Watched')
+        self.assertNotIn('https://x/checkpoint', [r['url'] for r in self.c.get('/api/items').json()['items']])
+        recovered = self.c.post('/api/import', json={'path': str(checkpoint)}, headers=W).json()
+        self.assertEqual((recovered['added'], recovered['duplicates']), (1, 1))
+        self.assertTrue(checkpoint.is_file())
+        self.assertFalse((self.data / 'scrapes' / checkpoint.name).exists())
         self.assertFalse(self.c.post('/api/scrapers/watch', json={'on': False}, headers=W).json()['watching'])
 
     def test_obsidian_graph(self):

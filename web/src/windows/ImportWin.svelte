@@ -13,7 +13,7 @@
   import WinBody from '../components/ui/WinBody.svelte'
   import WinFoot from '../components/ui/WinFoot.svelte'
 
-  let { close }: { close: () => void } = $props()
+  let { close, recovery }: { close: () => void; recovery?: { file: string; folder: string; saved: boolean } } = $props()
   interface F { name: string; size: number; mtime: number }
   let files = $state<F[]>([])
   let pick = $state<string | null>(null)
@@ -21,7 +21,10 @@
   let over = $state(false)
 
   onMount(async () => {
-    try { files = await api.get<F[]>('/api/import/files'); pick = files[0]?.name ?? null } catch { /* empty list */ }
+    try {
+      files = await api.get<F[]>('/api/import/files')
+      pick = recovery ? (recovery.saved && files.some(f => f.name === recovery?.file) ? recovery.file : null) : files[0]?.name ?? null
+    } catch { /* empty list */ }
   })
   const kb = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
   const day = (ms: number) => new Date(ms).toISOString().slice(0, 10)
@@ -64,6 +67,7 @@
 </script>
 
 <WinBody>
+  {#if recovery}<Hint>Choose {recovery.file} from {recovery.folder}. Existing links are skipped.</Hint>{/if}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <button type="button" class="dropz" class:drop={over} style="width:100%" onclick={choose}
     ondragover={e => { e.preventDefault(); over = true }} ondragleave={() => (over = false)} ondrop={drop}>

@@ -249,9 +249,9 @@ class Review(shots.Run):
         assert not cloud['running']
         # recovery is chosen and checked on the Backup & phones page: Setup shows where it stands and points there
         expect(setup.locator('#setup-recovery').get_by_text('Not set up', exact=True)).to_be_visible()
-        setup.get_by_role('button', name='Recovery in Backup & phones', exact=True).click()
+        setup.get_by_role('button', name='Recovery in Backup & recovery', exact=True).click()
         settings_window = page.get_by_role('dialog', name='Settings', exact=True)
-        expect(settings_window.locator('.set-heading h2')).to_have_text('Backup & phones')
+        expect(settings_window.locator('.set-heading h2')).to_have_text('Backup & recovery')
         expect(settings_window.locator('#set-s-sync-recovery')).to_be_focused()
         settings_window.get_by_role('button', name='Back to Setup', exact=True).click()
         # A worker can run a saved task while automatic backup is off.
@@ -334,6 +334,10 @@ class Review(shots.Run):
         setup.get_by_role('button', name='Copy pairing link', exact=True).click()
         expect(setup.get_by_text('Could not copy the pairing link. Scan the QR instead.', exact=True)).to_be_visible()
         self.shot(page, f'setup-{theme}-phone')
+        setup.get_by_role('button', name='Advanced phone settings', exact=True).click()
+        expect(settings_window.locator('.set-heading h2')).to_have_text('Paired phones')
+        expect(settings_window.locator('#set-s-sync-pair')).to_be_focused()
+        settings_window.get_by_role('button', name='Back to Setup', exact=True).click()
         visit('Wiskit AI')
         visit('Connect your phone')
         assert setup.get_by_role('img', name='Phone pairing QR code').count() == 0

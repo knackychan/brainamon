@@ -1,6 +1,21 @@
 """Validation shared by imported links, API ingestion and external tools."""
+import hashlib
 import re
 from urllib.parse import parse_qs, urlsplit
+
+
+def url_digest(url):
+    return hashlib.sha256(url.encode('utf-8')).hexdigest()
+
+
+def chat_url_digests(text):
+    """Only links typed by the user may be opened by Wiskit's URL tools."""
+    for match in re.finditer(r'''https?://[^\s<>"'`\[\]]+''', text, re.I):
+        url = match.group().rstrip('.,;:!?')
+        while url.endswith(')') and url.count(')') > url.count('('):
+            url = url[:-1]
+        if http_url(url):
+            yield url_digest(url)
 
 
 def http_url(value):
@@ -29,3 +44,24 @@ def facebook_post_key(url: str) -> str:
     if not m:
         m = re.fullmatch(r'/[^/]+/videos/(?:[^/]+/)?([0-9]{5,25})/?', p.path)
     return 'fb:' + m[1] if m else ''
+
+
+def youtube_video_id(url: str) -> str:
+    """Identity of a single YouTube video, including Shorts and shared watch links."""
+    if not http_url(url):
+        return ''
+    p = urlsplit(url)
+    if p.port not in (None, 443 if p.scheme == 'https' else 80):
+        return ''
+    if p.hostname == 'youtu.be':
+        path = p.path.strip('/')
+    elif p.hostname in ('youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'):
+        if p.path.rstrip('/') == '/watch':
+            ids = parse_qs(p.query).get('v', [])
+            path = ids[0] if len(ids) == 1 else ''
+        else:
+            match = re.fullmatch(r'/(?:shorts|embed|live)/([\w-]+)/?', p.path, re.ASCII)
+            path = match[1] if match else ''
+    else:
+        return ''
+    return path if re.fullmatch(r'[A-Za-z0-9_-]{11}', path) else ''

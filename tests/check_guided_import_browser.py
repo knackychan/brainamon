@@ -32,9 +32,9 @@ uvicorn.run(create_app(data_dir=root/'data', port=port, cloud_dir=root/'cloud'),
 
 
 def check_scrapers(page, opened, runtime, out):
-    """Exercise the live Expand UI without launching a site, watcher or import."""
+    """Exercise the live Scrapers workbench without launching a site, watcher or import."""
     previous_runtime = dict(runtime)
-    out = out / 'scraper-expand'
+    out = out / 'scrapers'
     out.mkdir(parents=True, exist_ok=True)
     launches, playlists, watches = [], [], []
     def start(route):
@@ -52,15 +52,14 @@ def check_scrapers(page, opened, runtime, out):
     page.get_by_role('button', name='File', exact=True).click()
     page.get_by_role('menuitem', name='Scrapers').click()
     scraper = page.get_by_role('dialog', name='Scrapers', exact=True)
-    expect(scraper.locator('button[data-site]')).to_have_count(5)
-    expect(scraper.locator('[data-site][aria-expanded=true]')).to_have_count(1)
-    expect(scraper.get_by_role('tab', name='Automatic', exact=False)).to_be_visible()
-    expect(scraper.get_by_role('tab', name='Manual Scraping', exact=False)).to_be_visible()
+    expect(scraper.locator('input[name="scraper-site"]')).to_have_count(5)
+    expect(scraper.locator('input[name="scraper-site"]:checked')).to_have_count(1)
+    expect(scraper.get_by_role('radio', name='Automatic', exact=False)).to_be_visible()
+    expect(scraper.get_by_role('radio', name='Manual Scraping', exact=False)).to_be_visible()
     expect(scraper.get_by_role('switch', name='Remove from saved posts after export', exact=True)).to_be_visible()
     expect(scraper.get_by_role('switch', name='Remember this login on this PC', exact=True)).to_be_visible()
-    expect(scraper.get_by_label('Stop at title', exact=False)).to_be_visible()
-    expect(scraper.locator('.scraper-options')).to_have_count(0)
-    expect(scraper.get_by_role('button', name='Close', exact=True)).to_have_count(2)
+    expect(scraper.get_by_label('Stop at title', exact=False)).to_be_hidden()
+    expect(scraper.get_by_role('button', name='Close', exact=True)).to_have_count(1)
     assert not launches and not playlists and not opened
     for width in (1280, 390):
         page.set_viewport_size({'width': width, 'height': 960})
@@ -69,12 +68,13 @@ def check_scrapers(page, opened, runtime, out):
     page.set_viewport_size({'width': 1280, 'height': 960})
 
     def site(key, method=None):
-        button = scraper.locator(f'button[data-site="{key}"]')
-        if button.get_attribute('aria-expanded') != 'true':
-            button.click()
-        expect(scraper.locator('[data-site][aria-expanded=true]')).to_have_count(1)
+        if page.viewport_size['width'] <= 560:
+            scraper.get_by_role('combobox', name='Platform').select_option(key)
+        else:
+            scraper.locator(f'input[name="scraper-site"][value="{key}"]').check()
+            expect(scraper.locator('input[name="scraper-site"]:checked')).to_have_count(1)
         if method:
-            scraper.locator(f'button[data-method="{method}"]').click()
+            scraper.locator(f'[data-method="{method}"]').click()
         return scraper
 
     def options():
@@ -98,18 +98,19 @@ def check_scrapers(page, opened, runtime, out):
             expect(remove).to_be_enabled() if key == 'facebook' else expect(remove).to_be_disabled()
             assert not remove.is_checked()
         with page.expect_response(f'**/api/scrapers/{key}.js?*') as response:
-            scraper.get_by_role('button', name='Copy script', exact=True).click()
+            scraper.get_by_role('button', name='Copy script only', exact=True).click()
         assert 'unsave=false' in response.value.url
         page.wait_for_function('text => window.__copiedScript === text', arg=response.value.text())
         assert not opened
     site('facebook', 'manual')
-    options()
+    scraper.get_by_text('Scan options · stop at title', exact=True).click()
     scraper.get_by_label('Stop at title', exact=False).fill("Tutorial's saved title")
-    scraper.get_by_role('button', name='Copy script', exact=True).click()
+    scraper.get_by_role('button', name='Copy script only', exact=True).click()
     page.wait_for_function("window.__copiedScript.includes(\"Tutorial\\\\'s saved title\")")
+    scraper.get_by_role('button', name='Copy script again', exact=True).click()
     page.evaluate('window.__clipboardFail = true')
-    scraper.get_by_role('button', name='Copy script', exact=True).click()
-    scraper.get_by_role('status').filter(has_text='Clipboard access denied').first.wait_for()
+    scraper.get_by_role('button', name='Copy script only', exact=True).click()
+    scraper.get_by_role('alert').filter(has_text='Clipboard access denied').wait_for()
     assert not opened
     page.evaluate('window.__clipboardFail = false')
 
@@ -120,7 +121,7 @@ def check_scrapers(page, opened, runtime, out):
     for width in (1280, 390):
         page.set_viewport_size({'width': width, 'height': 960})
         page.screenshot(path=str(out / f'facebook-removal-{width}.png'))
-    for width, button in ((1280, scraper.get_by_role('button', name='Copy script', exact=True)), (390, scraper.locator('[data-run]'))):
+    for width, button in ((1280, scraper.get_by_role('button', name='Copy script only', exact=True)), (390, scraper.locator('[data-run]'))):
         page.set_viewport_size({'width': width, 'height': 960})
         page.evaluate("window.__copiedScript = 'cancelled copy sentinel'")
         button.click()
@@ -132,23 +133,25 @@ def check_scrapers(page, opened, runtime, out):
         assert page.evaluate('window.__copiedScript') == 'cancelled copy sentinel'
         assert not opened and not launches
     page.set_viewport_size({'width': 1280, 'height': 960})
-    scraper.get_by_role('button', name='Copy script', exact=True).click()
+    scraper.get_by_role('button', name='Copy script only', exact=True).click()
     page.get_by_role('alertdialog', name='Unsave after export?').get_by_role('button', name='Continue', exact=True).click()
     page.wait_for_function("window.__copiedScript.includes('const UNSAVE_AFTER_SCRAPE = true;')")
 
     # The shared browser readiness control still gates automatic collection.
     runtime.update(state='ready', version='1.61.0', error='', source='Synthetic environment', path='C:/test/python.exe', managed=False)
+    site('facebook', 'automatic')
+    details = scraper.locator('summary').get_by_text('Browser tool details', exact=True)
+    if details.locator('..').get_attribute('open') is None:
+        details.click()
+    scraper.get_by_role('button', name='Check browser tools again', exact=True).click()
+    expect(scraper.get_by_role('button', name='Open Facebook & scan', exact=True)).to_be_enabled()
     for key in ('facebook', 'instagram', 'reddit'):
         site(key, 'automatic')
         options().check()
         scraper.locator('[data-method="automatic"]').click()
         expect(options()).to_be_checked()
         scraper.get_by_label('Remember this login', exact=False).check()
-        start_button = scraper.locator('[data-run]')
-        if start_button.is_disabled():
-            check = scraper.get_by_role('button', name='Check browser tools again', exact=True)
-            if check.count():
-                check.click()
+        start_button = scraper.get_by_role('button', name='Review scan & removal', exact=True)
         expect(start_button).to_be_enabled()
         before = len(launches)
         start_button.click()
@@ -171,6 +174,9 @@ def check_scrapers(page, opened, runtime, out):
     assert launches[-1]['unsave_confirmed'] is False
     assert page.get_by_role('alertdialog', name='Unsave after export?').count() == 0
 
+    page.context.route('**/api/settings/tools', lambda route: route.fulfill(json={
+        'tools': [{'name': 'yt-dlp', 'found': True, 'state': 'ready'}],
+    }))
     site('youtube', 'playlist')
     scraper.get_by_role('textbox', name='Playlist link', exact=True).fill('https://www.youtube.com/playlist?list=PLsynthetic')
     with page.expect_response('**/api/import/youtube-playlist'):
@@ -182,21 +188,24 @@ def check_scrapers(page, opened, runtime, out):
     expect(importer).to_be_visible()
     page.keyboard.press('Escape')
     importer.wait_for(state='detached')
+    expect(scraper.get_by_role('radio', name='Import CSV')).to_be_checked()
+    expect(scraper.get_by_role('button', name='Choose CSV file')).to_be_focused()
 
     site('facebook', 'manual')
     scraper.locator('[data-method="manual"]').press('ArrowLeft')
-    expect(scraper.locator('[data-method="automatic"]')).to_have_attribute('aria-selected', 'true')
+    expect(scraper.locator('[data-method="automatic"]')).to_be_checked()
     expect(scraper.locator('[data-method="automatic"]')).to_be_focused()
     scraper.locator('[data-method="automatic"]').press('ArrowRight')
-    expect(scraper.locator('[data-method="manual"]')).to_have_attribute('aria-selected', 'true')
+    expect(scraper.locator('[data-method="manual"]')).to_be_checked()
     expect(scraper.locator('[data-method="manual"]')).to_be_focused()
-    expect(scraper.locator('.scraper-help ol')).to_be_visible()
-    expect(scraper.get_by_role('link', name='View the illustrated guide')).to_have_attribute('href', '/guides/manual-scraping.png')
+    scraper.get_by_text('Browser instructions', exact=True).click()
+    expect(scraper.locator('details:has(summary:text-is("Browser instructions")) ol')).to_be_visible()
+    expect(scraper.get_by_role('link', name='View illustrated guide')).to_have_attribute('href', '/guides/manual-scraping.png')
     options().check()
     scraper.locator('[data-method="automatic"]').click()
     expect(options()).not_to_be_checked()
     expect(scraper.locator('[data-run]')).to_be_enabled()
-    expect(scraper.locator('.scraper-tools')).to_be_hidden()
+    expect(scraper.locator('summary').get_by_text('Browser tool details', exact=True)).to_be_visible()
     for theme in ('light', 'dark'):
         page.evaluate('theme => document.documentElement.dataset.theme = theme', theme)
         for key in ('facebook', 'instagram'):
@@ -218,16 +227,18 @@ def check_scrapers(page, opened, runtime, out):
     page.context.route('**/api/scrapers/facebook.js?*', lambda route: pending.append(route))
     page.evaluate("window.__copiedScript = 'closed window sentinel'")
     before_watches = len(watches)
+    if scraper.get_by_role('button', name='Copy script again').count():
+        scraper.get_by_role('button', name='Copy script again').click()
     scraper.locator('[data-run]').click()
     for _ in range(50):
         if pending:
             break
         page.wait_for_timeout(10)
     assert len(pending) == 1
-    scraper.locator('.cw-foot').get_by_role('button', name='Close', exact=True).click()
+    scraper.get_by_role('button', name='Close', exact=True).click()
     scraper.wait_for(state='detached')
-    pending[0].fulfill(body='const delayedScript = true;', content_type='text/javascript')
-    pending[0].request.response().finished()
+    with page.expect_response('**/api/scrapers/facebook.js?*'):
+        pending[0].fulfill(body='const delayedScript = true;', content_type='text/javascript')
     page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
     assert page.evaluate('window.__copiedScript') == 'closed window sentinel'
     assert not opened and not any(watch['on'] for watch in watches[before_watches:])
@@ -317,7 +328,9 @@ def main():
                     welcome.get_by_text('No successful library upload yet.', exact=True).wait_for()
                     welcome.get_by_role('button', name='Continue', exact=True).click()
                     welcome.get_by_text('Finish setup on your phone.', exact=False).wait_for()
-                    welcome.get_by_role('button', name='Review setup', exact=True).click()
+                    with page.expect_response(lambda r: r.url.endswith('/api/onboarding') and r.request.method == 'PUT' and
+                                              r.request.post_data_json.get('step') == 'summary'):
+                        welcome.get_by_role('button', name='Review setup', exact=True).click()
                     welcome.get_by_text('Your setup, at a glance', exact=True).wait_for()
                     assert welcome.get_by_role('button', name='Resume', exact=True).count() >= 4
                     out = ROOT / 'local/ui-blocks/guided-setup'
@@ -402,21 +415,25 @@ def main():
                     setup = page.get_by_role('dialog', name='Set up Brainamon', exact=True)
                     setup.get_by_role('button', name='Open manual import guide', exact=True).click()
                     scraper = page.get_by_role('dialog', name='Scrapers', exact=True)
-                    expect(scraper.locator('[data-site="facebook"]')).to_have_attribute('aria-expanded', 'true')
-                    expect(scraper.locator('[data-method="manual"]')).to_have_attribute('aria-selected', 'true')
-                    scraper.get_by_role('button', name='Copy script', exact=True).click()
-                    scraper.get_by_text('Facebook script copied to clipboard.', exact=True).wait_for()
+                    expect(scraper.locator('input[name="scraper-site"][value="facebook"]')).to_be_checked()
+                    expect(scraper.locator('[data-method="manual"]')).to_be_checked()
+                    scraper.get_by_role('button', name='Copy script only', exact=True).click()
+                    expect(scraper.get_by_role('heading', name='Script copied')).to_be_visible()
+                    scraper.get_by_role('button', name='Copy script again').click()
                     assert not opened
                     scraper.locator('[data-run]').click()
-                    scraper.get_by_text('script copied and page opened.', exact=False).wait_for(state='attached')
+                    expect(scraper.get_by_role('heading', name='Watching for your CSV')).to_be_visible()
                     assert len(opened) == 1 and '/facebook/open' in opened[0]
                     scraper.locator('[data-method="automatic"]').click()
                     assert scraper.get_by_label('Instagram username').count() == 0
                     scraper.locator('[data-site="instagram"]').click()
+                    options_summary = scraper.get_by_text('Scan options · stop title and username', exact=True)
+                    if options_summary.locator('..').get_attribute('open') is None:
+                        options_summary.click()
                     scraper.get_by_label('Instagram username').wait_for()
                     scraper.locator('[data-method="manual"]').focus()
-                    page.keyboard.press('Enter')
-                    expect(scraper.locator('[data-method="manual"]')).to_have_attribute('aria-selected', 'true')
+                    page.keyboard.press('Space')
+                    expect(scraper.locator('[data-method="manual"]')).to_be_checked()
                     assert scraper.get_by_label('Instagram username').count() == 0
                     assert not errors, errors
                     if '--desktop-only' not in sys.argv:
@@ -537,7 +554,8 @@ def main():
                     primary.click()
                     fresh.get_by_text('Video tools are ready', exact=True).wait_for()
                     assert installs == ['install', 'install']
-                    settings.get_by_text('More: tool folders, install by hand', exact=True).click()
+                    settings.get_by_text('Tool folders and removal', exact=True).click()
+                    settings.locator('#set-s-tools-more > summary').click()
                     settings.get_by_role('button', name='Browse for ffmpeg', exact=True).wait_for()
                     fresh.screenshot(path=str(ROOT / 'build' / 'setup-settings-tools-dark.png'))
                     settings.get_by_role('button', name='Back to Setup', exact=True).click()
@@ -566,7 +584,7 @@ def main():
                         assert json.load(r)['answer'] == 'files'
                     assert not errors, errors
                     browser.close()
-                print('PASS: welcome, shared setup checklist, tool loading/ready states, video setup/permission recovery/terminal retry, Help install/retry/skip, protected upload, desktop/narrow layout, nested scraper categories, method filtering and Unsave confirmation' + (' (mobile-only checks skipped)' if '--desktop-only' in sys.argv else ', mobile solo imports'))
+                print('PASS: welcome, shared setup checklist, tool loading/ready states, video setup/permission recovery/terminal retry, Help install/retry/skip, protected upload, desktop/narrow layouts, scraper selectors and removal confirmation' + (' (mobile-only checks skipped)' if '--desktop-only' in sys.argv else ', mobile solo imports'))
             finally:
                 server.terminate(); server.wait(timeout=15)
 

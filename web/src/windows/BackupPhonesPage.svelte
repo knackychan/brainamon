@@ -8,11 +8,12 @@
   import ForgotPassphrase from '../components/ForgotPassphrase.svelte'
   import BackupChoices from '../components/BackupChoices.svelte'
   import BackupTaskPanel from '../components/BackupTaskPanel.svelte'
+  import SettingsBackupHero from '../components/SettingsBackupHero.svelte'
   import { openRecoveryMethod } from '../lib/recover'
   import { openSettings } from '../lib/io-commands.svelte'
   import { api } from '../lib/api'
-  import { backupState, pairingReason, type ActId, type BackupState, type GroupId } from '../lib/backup-state'
-  import { amount, day, dur, gb, hm, long, num, sameAccount, W, DAY, type CloudView, type RecoveryView, type Sizes } from '../lib/backup'
+  import { backupState, pairingReason, type ActId, type BackupState } from '../lib/backup-state'
+  import { amount, day, dur, gb, hm, long, num, sameAccount, uploadPercent, W, DAY, type CloudView, type RecoveryView, type Sizes } from '../lib/backup'
   import { GOOGLE_SIGN_OUT_URL, GOOGLE_SIGNIN_IN_TESTING } from '../lib/product-links'
   import { downloadRecovery, generateRecoveryPassphrase } from '../lib/recovery'
   import { isDesktop, pickFileObj, pickPath } from '../lib/pick'
@@ -33,13 +34,12 @@
   import ToggleRow from '../components/ui/ToggleRow.svelte'
 
   interface Pairing { url: string; svg: string; fingerprint: string; keys: string[] }
-  let { cloud, sizes, err, run, setOption, reload, onrecover, onrecoverprimary, onform, rec, recError, recPending, loadRec, sectionRequest, actionRequest, cancelRequest, onmodel }: {
-    cloud: CloudView; sizes: Sizes | null; err: { where: string; msg: string } | null
+  let { destination, cloud, sizes, err, run, setOption, reload, onrecover, onrecoverprimary, onform, rec, recError, recPending, loadRec, actionRequest, cancelRequest, onmodel }: {
+    destination: 'backup' | 'phones'; cloud: CloudView; sizes: Sizes | null; err: { where: string; msg: string } | null
     run: (path: string, body?: unknown, pending?: Partial<CloudView>, where?: string) => Promise<boolean>
     setOption: (o: Partial<CloudView['options']> | { phone_url: string }, where?: string) => Promise<void>
     reload: () => Promise<boolean>; onrecover: () => void; onrecoverprimary?: (primary: boolean) => void; onform?: (open: boolean) => void
     rec: RecoveryView | null; recError: string; recPending: boolean; loadRec: () => Promise<void>
-    sectionRequest?: { id: string; serial: number }
     actionRequest?: { id: ActId; serial: number }; onmodel?: (state: BackupState) => void
     cancelRequest?: { serial: number }
   } = $props()
@@ -66,16 +66,6 @@
   let waitingCheck = $state(false), checkNote = $state('')
   let savingKit = $state<'' | 'choosing' | 'saving' | 'preparing'>('')
   let qr = $state<HTMLDivElement>()
-  let openGroup = $state<'' | GroupId>('')
-  let handledSection = 0
-  $effect(() => {
-    const request = sectionRequest
-    if (!request?.serial || request.serial === handledSection || form || choicesOpen) return
-    handledSection = request.serial
-    const group: Record<string, GroupId> = { 'set-s-sync-account': 'account', 'set-s-sync-uploads': 'backup', 'set-s-sync-recovery': 'recovery', 'set-s-sync-pair': 'phones',
-      'set-s-sync-account-more': 'account', 'set-s-sync-backup-more': 'backup', 'set-s-sync-recovery-more': 'recovery', 'set-s-sync-phones-more': 'phones' }
-    if (group[request.id]) openGroup = group[request.id]
-  })
   let confirming = $state(false)
   let confirmAccount = '', restarting = $state(false)
 
@@ -94,10 +84,6 @@
 
   function openForm(f: Form) {
     confirmAccount = cloud.account
-    if (f === 'switch' || f === 'stop') openGroup = 'account'
-    else if (f === 'erase' || f === 'fresh' || f === 'takeover' || f === 'update') openGroup = 'backup'
-    else if (f === 'pass' || f === 'change') openGroup = 'recovery'
-    else if (f === 'remove') openGroup = 'phones'
     form = f; pass = ''; pass2 = ''; current = ''; show = false; del = false; formError = ''; removeMode = 'keep'
     void tick().then(() => document.getElementById(f === 'pass' || f === 'change' || (f === 'takeover' && !rec?.takeover_ready) ? 'bp-pass' : 'bp-form-cancel')?.focus())
   }
@@ -123,7 +109,6 @@
       if (choicesOpen) choicesReset++
       closeForm(); noKey = choicesOpen = false
       const group = old === 'switch' || old === 'stop' ? 'account' : ['erase', 'fresh', 'takeover', 'update'].includes(old) ? 'backup' : old === 'remove' ? 'phones' : 'recovery'
-      if (old) openGroup = group
       void tick().then(() => document.getElementById(`set-s-sync-${group === 'account' ? 'account' : group === 'backup' ? 'uploads' : group === 'phones' ? 'pair' : 'recovery'}`)?.focus())
     })
   })
@@ -317,7 +302,7 @@
   const primary = $derived(st.task?.primary ?? st.hero.primary)
   const v = (id: string) => (!form && !choicesOpen && primary?.id === id ? 'pri' : 'default') as 'pri' | 'default'
   // A card repeats no action the summary already offers
-  const shown = (id: string) => primary?.id !== id && !st.hero.quiet.some(a => a.id === id)
+  const shown = (id: string) => destination === 'phones' || (primary?.id !== id && !st.hero.quiet.some(a => a.id === id))
 
   $effect(() => { onrecoverprimary?.(primary?.id === 'recover' || primary?.id === 'unlock') })
   $effect(() => { onform?.(form !== '' || choicesOpen) })
@@ -346,12 +331,6 @@
       formAccount = account
     })
   })
-  let autoOpen = ''
-  $effect(() => {
-    const target = c.error_code === 'drive_full' ? 'backup' : c.key_missing ? 'recovery' : ''
-    if (target && target !== autoOpen && !untrack(() => form || openGroup)) openGroup = target
-    autoOpen = target
-  })
   function action(id: ActId) {
     switch (id) {
       case 'connect': case 'turn-on': void connect(); break
@@ -372,7 +351,7 @@
       case 'check-recovery': void checkRecovery(); break
       case 'save-file': void saveKit(); break
       case 'check-file': void checkFile(); break
-      case 'add-phone': openGroup = 'phones'; void showPair(); break
+      case 'add-phone': openSettings('phones', 'set-s-sync-pair'); void showPair(); break
       case 'keep-local': dismissedOther = true; break
       case 'hide': if (st.id === 'phones-removed' && c.rotation_locked_at) hideDone(c.rotation_locked_at); else if (st.id === 'updated' && rec?.updated?.at) hideUpdated(rec.updated.at); break
       case 'retry-status': void loadRec(); break
@@ -448,12 +427,12 @@
 {/snippet}
 
 <div class="set-calm">
-  <!-- Summary: is my library safe? -->
+  {#if destination === 'backup'}
+  <SettingsBackupHero state={st} last={c.last_publish ? new Date(c.last_publish).toLocaleString() : ''} onaction={action} reason={heroWhy} allowAction={!form && !choicesOpen} />
+  <!-- Summary: operation details and confirmations -->
   <GroupBox id="set-s-sync-status" tabindex={-1} tone="summary" aria-label="Is my library safe" active={choicesOpen || form === 'takeover' || form === 'fresh' || form === 'update'}>
     <Label as="span" id="set-s-sync-board" tabindex={-1}>Status</Label>
     <div><div>
-      <Status state={st.hero.tone} role="status" aria-live="polite">{st.hero.text}</Status>
-      {#if st.hero.detail}<Hint>{st.hero.detail}</Hint>{/if}
       {#if savingKit}
         <Hint id="bp-file-status" role="status">{savingKit === 'choosing' ? 'Choose a filename and location in the Save dialog. You can cancel; your passphrase still works.' : savingKit === 'preparing' ? 'Preparing your download. After saving it, open the file to check it against your backup.' : 'Saving your recovery file, then checking it against Google Drive. This can take a minute. Your passphrase still works.'}</Hint>
         {#if savingKit !== 'choosing'}<Progress label={savingKit === 'preparing' ? 'Preparing recovery file download' : 'Saving and checking recovery file'} />{/if}
@@ -461,7 +440,6 @@
       {#if note}<Hint role="status">{note}</Hint>{/if}
       {#if accountNotice}<Hint role="status">{accountNotice}</Hint>{/if}
       {#if cardError}<Hint tone="error" role="alert">{cardError}</Hint>{/if}
-      {#if st.hero.alert}<Hint tone="error" role="alert">{st.hero.alert}</Hint>{/if}
       {#if recError}<Hint tone="error" role="alert">Could not check recovery: {recError}</Hint>{/if}
       {#if m.reason && !st.hero.alert}<Hint tone="error" role="alert">{m.reason}</Hint>{/if}
       {#if heroWhy}<Hint id="bp-hero-why">{heroWhy}</Hint>{/if}
@@ -472,15 +450,9 @@
     </div></div>
     {#if !form && !choicesOpen && (st.hero.primary || st.hero.quiet.length)}
       <span></span><div><div class="frow">
-        {#if st.hero.primary && !st.task?.primary}<Button variant={heroWhy ? 'default' : v(st.hero.primary.id)} size="sm" disabled={!!heroWhy} aria-describedby={heroWhy ? 'bp-hero-why' : undefined} onclick={() => action(st.hero.primary!.id)}>{#if st.hero.primary.icon}<KeyIcon name={st.hero.primary.icon} />{/if}{st.hero.primary.label}</Button>{/if}
         {#each st.hero.quiet as q (q.id)}{#if q.id === 'save-file'}{@render saveFileButton(q.label)}{:else if q.icon}<Button size="sm" onclick={() => action(q.id)}><KeyIcon name={q.icon} />{q.label}</Button>{:else}<TextButton onclick={() => action(q.id)}>{q.label}</TextButton>{/if}{/each}
       </div></div>
     {/if}
-    {#each [{ id: 'account' as const, name: W.googleTitle }, { id: 'backup' as const, name: W.backupTitle }, { id: 'recovery' as const, name: 'Recovery' }, { id: 'phones' as const, name: W.phonesTitle }] as group (group.id)}
-      <Label as="span">{group.name}</Label>
-      <div><Status as="span" state={st.rows[group.id].tone}>{st.rows[group.id].text}</Status>
-        <TextButton aria-label={`${openGroup === group.id ? 'Hide' : 'Show'} ${group.name}`} aria-expanded={openGroup === group.id} aria-controls={`bp-group-${group.id}`} disabled={!!form || choicesOpen} aria-describedby={form || choicesOpen ? 'bp-form-wait' : undefined} onclick={() => { openGroup = openGroup === group.id ? '' : group.id }}>{openGroup === group.id ? 'Hide' : 'Show'}</TextButton></div>
-    {/each}
     <Label as="span">Obsidian vault</Label><div><Status as="span" state={st.rows.vault.tone}>{st.rows.vault.text}</Status><TextButton aria-label="Open Obsidian vault sync" onclick={() => openSettings('obsidian', 'set-s-sync-vault')}>Open</TextButton></div>
   </GroupBox>
 
@@ -497,8 +469,11 @@
   {/if}
 
 
+  {/if}
+
   <!-- Google account -->
-  <div id="bp-group-account" hidden={openGroup !== 'account'}>
+  <section id="bp-group-account" hidden={destination !== 'backup'} aria-labelledby="bp-drive-title">
+  <h3 id="bp-drive-title" class="set-section-title">Google Drive</h3>
   <GroupBox aria-label={W.googleTitle} active={form === 'switch' || form === 'stop'}>
     <Label as="span" id="set-s-sync-account" tabindex={-1}>{W.googleTitle}</Label>
     <div>
@@ -518,7 +493,7 @@
       {#if accountWait}<Hint id="bp-account-wait">{accountWait}</Hint>{/if}
       {#if (form === 'switch' || form === 'stop') && err?.where === 'account'}<Hint tone="error" role="alert">{err.msg}</Hint>{/if}
     </div>
-    {#if c.signed_in || form === 'switch' || form === 'stop'}
+    {#if form === 'switch' || form === 'stop'}
       <span></span>
       <div>
         <div class="frow">
@@ -529,24 +504,24 @@
           {:else if form === 'stop'}
             <Button variant="danger" size="sm" disabled={confirming || !!accountWait} aria-describedby={accountWait ? 'bp-account-wait' : confirming ? 'bp-confirming' : undefined} onclick={() => confirmCloud('/api/cloud/sign-out', { delete_mirror: del, ...(del ? { delete_existing: true } : {}) }, { state: 'disconnecting' }, 'account')}>{del ? 'Delete and disconnect' : W.stopGo}</Button>
             <TextButton id="bp-form-cancel" disabled={confirming} aria-describedby={confirming ? 'bp-confirming' : undefined} onclick={cancelForm}>Cancel</TextButton>
-          {:else}
-            <Disclosure id="set-s-sync-account-more" tabindex={-1} summary="More: switch account, disconnect">
-              <div class="frow">{#if c.configured}<TextButton onclick={() => openForm('switch')}>{W.switchAccount}</TextButton>{/if}
-                <TextButton onclick={() => openForm('stop')}>{W.stop}</TextButton></div>
-            </Disclosure>
           {/if}
         </div>
       </div>
     {/if}
   </GroupBox>
-  </div>
+  </section>
 
   <!-- Backup -->
-  <div id="bp-group-backup" hidden={openGroup !== 'backup'}>
+  <section id="bp-group-backup" hidden={destination !== 'backup'} aria-labelledby="bp-files-title">
+  <h3 id="bp-files-title" class="set-section-title">Files to back up</h3>
   <GroupBox aria-label={W.backupTitle} active={['erase', 'fresh', 'takeover', 'update'].includes(form)}>
-    <Label as="span" id="set-s-sync-uploads" tabindex={-1}>{W.backupTitle}</Label>
+    <Label as="span" id="set-s-sync-uploads" tabindex={-1}>Latest backup</Label>
     <div>
       <Status state={st.rows.backup.tone}>{st.rows.backup.text}</Status>
+      {#if !st.task && c.running && ['starting', 'publishing'].includes(c.state)}
+        <Progress label="Google Drive backup" pct={uploadPercent(c)} />
+        <Hint>{c.total ? `${num(c.done)} of ${num(c.total)} files.` : c.upload_step} You can keep using your library.</Hint>
+      {/if}
       {#if st.rows.backup.detail}<Hint>{st.rows.backup.detail}</Hint>{/if}
     </div>
     {@render backupSpecialForm()}
@@ -587,21 +562,22 @@
             <Button variant="danger" size="sm" disabled={!!resetWait || confirming} aria-describedby={resetWait ? 'bp-reset-wait' : confirming ? 'bp-confirming' : undefined} onclick={() => confirmCloud('/api/cloud/reset', { replace_existing: true }, undefined, 'backup')}>Reset backup</Button>
             <TextButton id="bp-form-cancel" disabled={confirming} aria-describedby={confirming ? 'bp-confirming' : undefined} onclick={cancelForm}>Cancel</TextButton>
           {:else}
-            {#if c.on && m.done && !m.paused && !m.pausing && !c.token_expired && !c.error_code}
+            {#if shown('pause') && !st.task && c.on && m.done && !m.paused && !m.pausing && !c.token_expired && !c.error_code}
               <Button size="sm" onclick={() => void pause()}><KeyIcon name="pause" />{W.pause}</Button>
             {/if}
-            {#if !c.token_expired && m.online}<Disclosure id="set-s-sync-backup-more" tabindex={-1} summary="More: reset the backup"><TextButton onclick={() => openForm('erase')}>Reset backup…</TextButton></Disclosure>{/if}
+
           {/if}
         </div>
       </div>
     {/if}
   </GroupBox>
-  </div>
+  </section>
 
   <!-- Recovery -->
-  <div id="bp-group-recovery" hidden={openGroup !== 'recovery'}>
+  <section id="bp-group-recovery" hidden={destination !== 'backup'} aria-labelledby="bp-recovery-title">
+  <h3 id="bp-recovery-title" class="set-section-title">Recover your library</h3>
   <GroupBox aria-label="Recovery" active={form === 'pass' || form === 'change'}>
-    <Label as="span" id="set-s-sync-recovery" tabindex={-1}>Recovery</Label>
+    <Label as="span" id="set-s-sync-recovery" tabindex={-1}>Recovery passphrase</Label>
     {#if form === 'pass' || form === 'change'}
       <div>
         <Status state="next">{form === 'pass' ? 'Choose a recovery passphrase' : 'Change your recovery passphrase'}</Status>
@@ -660,22 +636,36 @@
     <span></span>
     <div>
       {#if (form === 'pass' || form === 'change') && rec?.setup_at}<Hint>Passphrase set {day(rec.setup_at * 1000)}. Recovery file {rec.file_outdated ? 'outdated' : rec.verified_at ? 'checked' : rec.saved_at ? 'saved, not checked' : 'not saved'}.</Hint>{/if}
-      <TextButton onclick={onrecover}>{W.recover}</TextButton>
-      <Disclosure id="set-s-sync-recovery-more" tabindex={-1} summary="More: change passphrase, another copy, forgot it">
+      {#if c.error_code !== 'foreign_backup'}<TextButton onclick={onrecover}>{W.recover}</TextButton>{/if}
+
+    </div>
+  </GroupBox>
+  </section>
+
+  <div hidden={destination !== 'backup' || !!form || choicesOpen}>
+    <Disclosure class="set-fold" summary="Account changes and backup reset">
+      {#if c.signed_in}
+        <Disclosure id="set-s-sync-account-more" tabindex={-1} summary="Switch account or disconnect">
+              <div class="frow">{#if c.configured}<TextButton onclick={() => openForm('switch')}>{W.switchAccount}</TextButton>{/if}
+                <TextButton onclick={() => openForm('stop')}>{W.stop}</TextButton></div>
+            </Disclosure>
+      {/if}
+      {#if c.signed_in && !c.key_missing && !m.rotating && !rec?.restored && !c.token_expired && m.online}<Disclosure id="set-s-sync-backup-more" tabindex={-1} summary="Reset cloud backup"><TextButton onclick={() => openForm('erase')}>Reset backup…</TextButton></Disclosure>{/if}
+      <Disclosure id="set-s-sync-recovery-more" tabindex={-1} summary="Change or recover a passphrase">
         {#if rec && m.recOk}<div class="frow"><TextButton disabled={!!passWait} aria-describedby={passWait ? 'bp-more-pass-wait' : undefined} onclick={() => openForm('change')}>{W.changePass}</TextButton>{@render saveFileButton('Save another copy…')}</div>{#if passWait}<Hint id="bp-more-pass-wait">{passWait}</Hint>{/if}{/if}
         <ForgotPassphrase workingLabel="Change passphrase…" workingReason={passWait}
           onnone={async () => { noKey = true; await tick(); document.getElementById('bp-backup-choices')?.scrollIntoView({ block: 'nearest' }) }}
           onworking={guidePassphrase}
           onfile={() => openRecoveryMethod('file')} oncode={() => openRecoveryMethod('code')} />
       </Disclosure>
-    </div>
-  </GroupBox>
+    </Disclosure>
   </div>
 
   <!-- Phones -->
-  <div id="bp-group-phones" hidden={openGroup !== 'phones'}>
+  <section id="bp-group-phones" hidden={destination !== 'phones'} aria-labelledby="bp-android-title">
+  <h3 id="bp-android-title" class="set-section-title">Android access</h3>
   <GroupBox aria-label={W.phonesTitle} active={!!pairing || form === 'remove'}>
-    <Label as="span" id="set-s-sync-pair" tabindex={-1}>{W.phonesTitle}</Label>
+    <Label as="span" id="set-s-sync-pair" tabindex={-1}>Pair an Android phone<Hint as="span">Use the pairing code with the same Google account on your phone.</Hint></Label>
     {#if !c.licensed && form !== 'remove'}
       <div><Status state="todo">Update this PC</Status><Hint>Update Brainamon on this PC for payment-free phone sync. Your backup and recovery stay available.</Hint></div>
     {:else if (!c.signed_in || c.key_missing) && form !== 'remove'}
@@ -752,19 +742,36 @@
       <div>
         <div class="frow">
           {#if shown('add-phone')}<Button size="sm" disabled={!!pairingReason(c) || making} aria-describedby={pairingReason(c) ? 'bp-pair-why' : undefined} onclick={showPair}>{making ? 'Making the code…' : W.addPhone}</Button>{/if}
-          {#if m.removal}<TextButton onclick={openSignOutHelp}>How to sign a phone out</TextButton>{/if}
+          {#if m.removal}
+            <TextButton onclick={openSignOutHelp}>How to sign a phone out</TextButton>
+            <TextButton onclick={() => openSettings('backup', 'set-s-sync-task')}>View removal progress</TextButton>
+          {/if}
         </div>
       </div>
     {/if}
-    {#if pairingReason(c)}<span></span><div><Hint id="bp-pair-why">{pairingReason(c)}</Hint></div>{/if}
-    <span></span><div><Disclosure id="set-s-sync-phones-more" tabindex={-1} summary="More: remove all phones, phone page address">
-      {#if c.signed_in && c.licensed && !c.key_missing && !m.removal && form !== 'remove'}<Button variant="danger" size="sm" onclick={() => openForm('remove')}>{W.removeAll}</Button>{/if}
+    {#if pairingReason(c)}<span></span><div><Hint id="bp-pair-why">{pairingReason(c)}</Hint>{#if !c.signed_in || c.token_expired}<TextButton onclick={() => openSettings('backup', 'set-s-sync-account')}>Open Google Drive settings</TextButton>{/if}</div>{/if}
+  </GroupBox>
+  </section>
+  {#if destination === 'phones'}
+    <section aria-labelledby="bp-phone-vault">
+      <h3 id="bp-phone-vault" class="set-section-title">Vault on your phone</h3>
+      <div class="set-rows">
+        <div class="set-row"><div><strong>Obsidian vault sync</strong><Hint>Manage which vault syncs between this PC and Android.</Hint></div>
+          <TextButton onclick={() => openSettings('obsidian', 'set-s-sync-vault')}>Open vault settings</TextButton>
+        </div>
+      </div>
+    </section>
+    <Disclosure id="set-s-sync-phones-more" tabindex={-1} class="set-fold" summary="Phone access options">
       <Field label="Phone page" for="c-purl"><div>
         <input class="inp" id="c-purl" name="phone_url" type="url" autocomplete="off" spellcheck="false" value={c.phone_url} onchange={e => setOption({ phone_url: (e.currentTarget as HTMLInputElement).value }, 'page')} />
         {#if err?.where === 'page'}<Hint tone="error" role="alert">{err.msg}</Hint>{/if}
         <Hint>Where the phone opens Brainamon. During development, reach this PC over USB with adb reverse tcp:18765 tcp:18765.</Hint>
       </div></Field>
-    </Disclosure></div>
-  </GroupBox>
-  </div>
+      {#if c.signed_in && c.licensed && !c.key_missing && !m.removal && form !== 'remove'}
+        <div class="set-row"><div><strong>Remove all phones</strong><Hint>Revoke access for every paired phone and rotate the library key.</Hint></div>
+          <Button variant="danger" size="sm" onclick={() => openForm('remove')}>{W.removeAll}</Button>
+        </div>
+      {/if}
+    </Disclosure>
+  {/if}
 </div>

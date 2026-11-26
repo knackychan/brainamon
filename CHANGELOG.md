@@ -2,6 +2,17 @@
 
 Every release bumps `core/version.py` and adds a section here in the same commit. Newest first.
 
+## 1.1.16 - 2026-11-26
+
+- Adds a progress bar and step log while the phone reads or describes a picture or document.
+- Clears a saved note's draft so its old text no longer reappears in Add.
+- Includes the desktop Processing, Scrapers and Settings refinements, sync and connection updates.
+
+## Android 137.1.15 - 2026-11-26
+
+- Shows progress and step details while reading or describing a picture or document.
+- Fixes a saved note's previous text reappearing in Add.
+
 ## 1.1.15 - 2026-11-17
 
 - Simplifies video analysis options and makes frame sampling easier to adjust.

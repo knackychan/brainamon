@@ -319,7 +319,7 @@ async def vault_drop(request: Request, body: dict = Body(...)):
         return refuse(request, e, fallback=str(e))
     if sync.vault_running:
         sync.vault_now()
-    return {**_view(request), 'dropped': n}
+    return {**await run_in_threadpool(_view, request), 'dropped': n}
 
 
 @router.put('/api/cloud/options')
@@ -344,7 +344,7 @@ async def options(request: Request, body: dict = Body(...)):
             db.set_setting(S_PHONE_URL, str(phone_url).strip())
     sync = request.app.state.sync
     if vault is not None:
-        sync._set(vault_devices=None)
+        await run_in_threadpool(sync._set, vault_devices=None)
     if vault:
         def enable():
             # Turning vault sync on must not race reconnect (server/recovery.py gate).
@@ -365,7 +365,7 @@ async def options(request: Request, body: dict = Body(...)):
         except drive_client.DriveError as e:
             return refuse(request, e)
         sync.poke()
-        return _view(request)
+        return await run_in_threadpool(_view, request)
     await request.app.state.writer.run(put)
     sync.poke()
     if vault is not None and not vault:
@@ -374,4 +374,4 @@ async def options(request: Request, body: dict = Body(...)):
         except drive_client.DriveError as e:
             return refuse(request, e)
         await run_in_threadpool(sync.reset_vault_history)
-    return _view(request)
+    return await run_in_threadpool(_view, request)

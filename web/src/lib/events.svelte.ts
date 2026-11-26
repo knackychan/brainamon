@@ -6,12 +6,24 @@ import type { RequestSnapshot } from './job-requests'
 import { endsHold, finishedJob } from './motion/finish.ts'
 import { FINISH_MS } from './motion/motion.ts'
 import { pushLine, toast, type ConsoleEntry, type ToastLevel } from './ui.svelte'
+import type { Site } from './onboarding'
+import type { ImportResult } from './scrape-tray'
 
 export interface JobSnap {
   id: number; kind: string; label: string; state: 'running' | 'paused' | 'finished' | 'stopped'
   total: number; done: number; skipped: number; err: number; current: number | null; auto: boolean; t0: number; t1: number
 }
 export interface JobsState { current: JobSnap | null; last: JobSnap | null; request?: RequestSnapshot | null }
+export interface ScrapeEvent {
+  line?: string
+  c?: string
+  read?: number
+  imported?: ImportResult
+  job?: number
+  site?: Site
+  phase?: 'browser' | 'login' | 'saved' | 'collecting' | 'reading'
+  file?: { name: string; stage: 'reading' | 'backup_failed' | 'import_failed' | 'imported' | 'fetch_failed' }
+}
 
 // the Google Drive upload's state (server/sync.py status, the SSE `cloud` event and GET /api/cloud)
 // seq grows with every change: a guard against an older snapshot landing after a newer one

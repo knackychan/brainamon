@@ -118,6 +118,15 @@ class DriveMirrorTarget(ExportTarget):
                 if spare:
                     self._adopted[logical] = spare[0]
         todo = [f for f in files if self.state.get(f.name, {}).get('sig') != f.sig]
+        names = {f.name for f in files}
+        gone = [k for k in self.state if k not in names and k != mirror.MANIFEST]
+        moved = self.skipped_before is not None and res.skipped != self.skipped_before
+        manifest = self.state.get(mirror.MANIFEST)
+        res.changed = bool(todo or gone or self.force_manifest or moved or not (manifest and manifest['sig']))
+        if res.changed and manifest and manifest['sig']:
+            # A restart after file checkpoints must still publish the index, even if no files remain to send.
+            self.state[mirror.MANIFEST] = {**manifest, 'sig': ''}
+            self._flush({mirror.MANIFEST: self.state[mirror.MANIFEST]}, [])
         self.items_total = len(payload['items'])
         self.items_done = sum(f.name.startswith('items/') and self.state.get(f.name, {}).get('sig') == f.sig for f in files)
         self.bytes_done, self.bytes_total = 0, sum(f.size for f in todo)
@@ -129,15 +138,13 @@ class DriveMirrorTarget(ExportTarget):
             if refused is not None:
                 raise refused
             raise ExportStopped()
+        if res.errors:
+            self._flush(put, drop)
+            res.changed = False
+            return res
 
         # what left the library: the manifest stops listing it and goes up first; its file in Drive is a
         # stray like any other and is deleted after (an old manifest never points at a deleted file)
-        names = {f.name for f in files}
-        gone = [k for k in self.state if k not in names and k != mirror.MANIFEST]
-
-        # the recovery preview reads the count of left-out files from the manifest, so it is rewritten when that list moved
-        moved = self.skipped_before is not None and res.skipped != self.skipped_before
-        res.changed = bool(res.uploaded or gone or self.force_manifest or mirror.MANIFEST not in self.state or moved)
         if res.changed:
             sizes = {f.name: f.size for f in files}
             # `s`: the whole version, so a PC that downloads only what changed (Update this folder, S9) records what it

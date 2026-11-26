@@ -10,6 +10,7 @@
   import { onMount } from 'svelte'
   import { api } from '../lib/api'
   import { backupState } from '../lib/backup-state'
+  import { uploadPercent } from '../lib/backup'
   import { runCmd } from '../lib/commands'
   import { JOB_SHORT, live } from '../lib/events.svelte'
   import { openSettings } from '../lib/io-commands.svelte'
@@ -52,7 +53,7 @@
     if (backup.kind === 'paused') return { row: backup.hero.text, step: backup.hero.detail || '', pct: null, kind: 'paused',
       action: backup.hero.primary?.id === 'resume' ? 'resume' : undefined }
     if (!cl.last_publish && ['starting', 'publishing'].includes(cl.state)) {
-      const pct = cl.bytes_total ? 100 * (cl.bytes_done ?? 0) / cl.bytes_total : cl.total ? 100 * cl.done / cl.total : null
+      const pct = uploadPercent(cl) ?? null
       return { row: backup.hero.text, step: backup.hero.detail || '', pct, kind: 'busy', action: 'pause' }
     }
     return null
@@ -114,12 +115,13 @@
   {#if drive}
     <p class="rj-row"><b class="rj-k">DRIVE</b><span class="l">{drive.row}</span>{#if drive.pct !== null}<span class="c">{Math.round(drive.pct)}%</span>{/if}</p>
     {#if drive.pct !== null}{@render segBar(drive.row, drive.pct, drive.kind !== 'busy')}{/if}
+    {#if drive.pct === null && drive.kind === 'busy'}<Progress label={drive.row} />{/if}
     {#if drive.step}<p class="rj-step">{drive.step}</p>{/if}
     {#if drive.kind !== 'pausing'}
       <div class="rj-keys">
         {#if drive.action === 'resume'}<Button onclick={() => call('resume')}><KeyIcon name="play" />Resume backup</Button>
         {:else if drive.action === 'pause'}<Button onclick={() => call('pause')}><KeyIcon name="pause" />Pause backup</Button>{/if}
-        <Button onclick={() => openSettings('backup', 'set-s-sync-uploads')}>Progress</Button>
+        <Button onclick={() => openSettings('backup', backup.task ? 'set-s-sync-task' : 'set-s-sync-uploads')}>Progress</Button>
       </div>
     {/if}
   {/if}
@@ -135,7 +137,9 @@
   {#if vaultMove}
     <p class="rj-row"><b class="rj-k">VAULT</b><span class="l">{vaultMove}</span></p>
   {/if}
-  {#if (vaultBusy || mirrorMove || vaultMove) && !drive}
-    <div class="rj-keys"><Button onclick={() => openSettings('backup', 'set-s-sync-uploads')}>Progress</Button></div>
+  {#if vaultBusy || vaultMove}
+    <div class="rj-keys"><Button onclick={() => openSettings('obsidian', 'set-s-sync-vault')}>Vault progress</Button></div>
+  {:else if mirrorMove && !drive}
+    <div class="rj-keys"><Button onclick={() => openSettings('backup', 'set-s-sync-task')}>Progress</Button></div>
   {/if}
 </section>

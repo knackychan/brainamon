@@ -50,6 +50,17 @@ class Base(unittest.TestCase):
 
 
 class CommandTest(Base):
+    def test_resumed_turn_grants_only_user_supplied_urls(self):
+        from core.urls import url_digest
+        old = 'https://youtu.be/1BzzdY-nK9A'
+        current = 'https://example.com/article_(part_1)'
+        history = [{'role': 'user', 'content': old}, {'role': 'assistant', 'content': 'https://example.com/other'}]
+        with mock.patch.object(claude_code, 'write_files', wraps=claude_code.write_files) as files:
+            claude_code.answer(FAKE, f'Make a note from [this]({current}).', session=SID, history=history,
+                               attached='', model='', system_text='rules', data_dir=self.dir, port=1,
+                               on_event=lambda *args: None, should_stop=lambda: False)
+        self.assertEqual(files.call_args.args[-1], [url_digest(current), url_digest(old)])
+
     def test_command_is_isolated(self):
         files = claude_code.write_files(self.dir / 'w', self.dir / 'data', 4321, 'Be Wiskit.')
         cmd = claude_code.build_command(FAKE, files, SID, resume=False)
@@ -65,6 +76,8 @@ class CommandTest(Base):
         self.assertEqual(pairs['--disallowedTools'], 'mcp__brainamon__control_job')
         allowed = pairs['--allowedTools'].split(',')
         self.assertIn('mcp__brainamon__save_note', allowed)
+        self.assertIn('mcp__brainamon__read_web_page', allowed)
+        self.assertIn('mcp__brainamon__request_video_report', allowed)
         self.assertIn('mcp__brainamon__search_library', allowed)
         self.assertNotIn('mcp__brainamon__control_job', allowed)
         self.assertTrue(all(t.startswith('mcp__brainamon__') for t in allowed))

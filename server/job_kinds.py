@@ -19,6 +19,7 @@ from core import app_console, site_sessions
 from core import app_paths
 from core import config
 from core import note_format
+from core.urls import youtube_video_id
 from knowledge import connections
 from knowledge import knowledge
 from knowledge import my_notes
@@ -261,11 +262,35 @@ def _media_kwargs(job, step_id) -> dict:
 
 
 def _analyze_prepare(db, job):
+    if job.video_url:
+        vid = youtube_video_id(job.video_url)
+        if not vid:
+            raise JobError('Give a link to one YouTube video or Short.')
+        row = db.get_item_by_url(job.video_url)
+        if not row:
+            for iid, url in db.conn.execute('SELECT id, url FROM items WHERE instr(url, ?) > 0 ORDER BY id', (vid,)):
+                if youtube_video_id(url) == vid:
+                    row = db.get_item(iid)
+                    break
+        if row:
+            job.ctx['item_id'] = row['id']
+            report = db.items_dir / str(row['id']) / 'report.md'
+            if report.is_file() and report.stat().st_size:
+                job.ctx['report_exists'] = True
+                return []
     if not ytdlp.available():
         raise JobError(ytdlp.NOT_FOUND)
     _analysis_ctx(db, job)
     job.ctx.update(lookups=_cookie_lookups(db),
                    empty_msg='Nothing to analyze: no reel or video among these items still needs it.')
+    if job.video_url:
+        if not job.ctx['key']:
+            raise JobError(job.ctx['key_msg'])
+        if not row:
+            row = {'url': job.video_url, 'type': 'Video', 'description': job.video_url}
+            if job.id:     # a preview uses the proposed row without writing it
+                row['id'] = db.add_item(row)
+        return [row]
     rows = db.get_items_by_ids(job.ids)
     return [r for r in rows if r.get('type') in ('Reel', 'Video') and (job.force or not r.get('analysis_done'))]
 
@@ -842,11 +867,17 @@ def _youtube_prepare(db, job):
 
 def _youtube_run(job, item):
     from library import youtube_playlist
-    job.emit('scrape', {'line': 'Reading YouTube playlist. No videos are downloaded.', 'c': 'a'})
+    meta = {'job': job.id, 'site': 'youtube', 'phase': 'reading'}
+    job.emit('scrape', {**meta, 'line': 'Reading YouTube playlist. No videos are downloaded.', 'c': 'a'})
+
+    def progress(n):
+        job.step(-1, f'Read {n} video links')
+        job.emit('scrape', {**meta, 'read': n})
+
     try:
         rows = youtube_playlist.read(job.ctx['url'], job.ctx['executable'], job.ctx['lookups'],
                                     should_stop=lambda: job.stopping,
-                                    progress=lambda n: job.step(-1, f'Read {n} video links'))
+                                    progress=progress)
     except Exception:
         if job.stopping:
             raise Stopped('Stopped.') from None
@@ -863,12 +894,18 @@ def _youtube_persist(db, item, rows, job):
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f'youtube_playlist_{uuid4().hex}.csv'
     importers.write_csv(rows, path)
-    added, skipped, ids = importers.import_csv(db, path)
+    meta = {'job': job.id, 'site': 'youtube'}
+    try:
+        added, skipped, ids = importers.import_csv(db, path)
+    except Exception:
+        job.emit('scrape', {**meta, 'file': {'name': path.name, 'stage': 'import_failed'}})
+        raise
     job.ctx['added_ids'] = ids
     text = f'YouTube playlist: imported {added} new videos; skipped {skipped} duplicates.'
     job.ctx['finish_toast'] = text
-    job.emit('scrape', {'line': text, 'c': 'g'})
     job.emit('items_changed', {'ids': ids, 'added': True})
+    job.emit('scrape', {**meta, 'line': text, 'c': 'g',
+                       'imported': {'added': added, 'duplicates': skipped, 'invalid': 0, 'ids': ids}})
 
 
 register(JobKind(key='youtube_playlist', label='YouTube playlist import', verb='Imported', ai=False, text=False, gap=0,
@@ -905,7 +942,8 @@ def _scrape_run(job, item):
         job.emit('scrape', {'line': line, 'c': c})
 
     name = job.ctx['label']
-    say(f'{name} (Playwright): browser automation started.', 'a')
+    job.emit('scrape', {'job': job.id, 'site': job.ctx['platform'], 'phase': 'browser',
+                       'line': f'{name} (Playwright): browser automation started.', 'c': 'a'})
     say(f'A Chromium window opens. Log in there if {name} asks, then wait.')
     from contextlib import ExitStack
     from library import scraper_runtime
@@ -940,11 +978,12 @@ def _scrape_process(job, args, env, say, name):
 
     credential = Path(args[args.index('--session-state') + 1])
     emit, read = getattr(job, 'emit', None), 0
+    meta = {'job': job.id, 'site': job.ctx['platform']} if hasattr(job, 'id') else {}
     statuses = {
-        '[status] login': 'Finish signing in, including 2FA or CAPTCHA, in the browser. The helper waits without refreshing. Use Stop Playwright to cancel.',
-        '[status] saved': 'Signed in. Opening Saved; if it does not open, choose Saved in the browser.',
-        '[status] instagram-saved': 'Signed in. Looking for your Instagram profile. If Saved does not open, choose your profile > Saved > All posts in the browser.',
-        '[status] collecting': 'Saved page reached. Collecting your saved items.',
+        '[status] login': ('login', 'Finish signing in, including 2FA or CAPTCHA, in the browser. The helper waits without refreshing. Use Stop Playwright to cancel.'),
+        '[status] saved': ('saved', 'Signed in. Opening Saved; if it does not open, choose Saved in the browser.'),
+        '[status] instagram-saved': ('saved', 'Signed in. Looking for your Instagram profile. If Saved does not open, choose your profile > Saved > All posts in the browser.'),
+        '[status] collecting': ('collecting', 'Saved page reached. Collecting your saved items.'),
     }
     with ytdlp.monitor(proc, lambda: job.stopping or site_sessions.revoked(credential), timeout=7200):
         for line in proc.stdout:
@@ -954,10 +993,14 @@ def _scrape_process(job, args, env, say, name):
             if item and int(item[1]) > read:
                 read = int(item[1])
                 if emit:
-                    emit('scrape', {'read': read})
+                    emit('scrape', {**meta, 'read': read})
             status = statuses.get(line.strip())
             if status:
-                say(status)
+                phase, text = status
+                if emit and meta:
+                    emit('scrape', {**meta, 'phase': phase, 'line': text, 'c': ''})
+                else:
+                    say(text)
             if line.strip() == '[status] unsave-failed':
                 say('Could not confirm removal of some posts from Saved. Their exported CSV is safe; check your saved list before retrying.', 'r')
             count = re.fullmatch(r'\[done\] (Scraped|Unsaved) ([0-9]+)(?: of ([0-9]+))? (items|posts)\s*', line)

@@ -8,7 +8,9 @@ import json
 import os
 import urllib.error
 import urllib.request
+from functools import lru_cache
 from core import local_auth
+from core.urls import http_url, url_digest
 
 from server import settings
 
@@ -33,7 +35,7 @@ def _http(method, path, body=None):
     try:
         req = urllib.request.Request(BASE + path, data=data, method=method,
                                      headers=local_auth.headers(settings.PORT, {'X-CM': '1', 'Content-Type': 'application/json'}))
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with urllib.request.urlopen(req, timeout=80 if path == '/api/link/article' else 60) as resp:
             return resp.status, json.loads(resp.read() or b'null')
     except urllib.error.HTTPError as exc:
         try:
@@ -41,7 +43,9 @@ def _http(method, path, body=None):
         except (ValueError, AttributeError):
             detail = exc.reason
         return exc.code, {'detail': detail}
-    except OSError as exc:                      # URLError is an OSError: connection refused, timeout
+    except TimeoutError as exc:
+        raise JobToolError('Brainamon took too long to answer this request.') from exc
+    except OSError as exc:
         raise AppNotRunning(NOT_RUNNING) from exc
 
 
@@ -117,6 +121,35 @@ def start(kind, ids, confirm_count):
             'next': 'Nothing has started. Brainamon now shows Fred a confirm window; the job starts only when he '
                     'clicks Start there. Close keeps it pending in Jobs. Call job_status: request.state becomes '
                     'approved or declined when Fred answers.'}
+
+
+def _chat_url(url):
+    if not http_url(url):
+        raise JobToolError('Give a public HTTP(S) link.')
+    if SOURCE == 'Wiskit (Claude Code)' and url_digest(url) not in os.environ.get('CM_MCP_CHAT_URLS', '').split():
+        raise JobToolError('Use the exact URL supplied by the user in this chat.')
+
+
+def video_report(url):
+    _chat_url(url)
+    return _check(*transport('POST', '/api/jobs/video-report/request', {'url': url, 'source': SOURCE}))
+
+
+@lru_cache(maxsize=2)
+def _article(url):
+    # One MCP process per chat turn. Later chunks use the same page snapshot.
+    return _check(*transport('POST', '/api/link/article', {'url': url}))
+
+
+def read_web_page(url, offset=0):
+    _chat_url(url)
+    if offset < 0:
+        raise JobToolError('Offset must be zero or the next_offset returned by this tool.')
+    page = _article(url)
+    text = page['text']
+    end = offset + 16_000
+    return {'url': url, 'title': page['title'], 'text': text[offset:end], 'offset': offset,
+            'next_offset': end if end < len(text) else None, 'truncated': page['truncated']}
 
 
 def save_note(topic, body, sources, file='', category='', stamps=None):
